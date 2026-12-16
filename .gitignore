@@ -1,0 +1,20 @@
+# Build output
+target/
+dist/
+node_modules/
+*.tsbuildinfo
+.eslintcache
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs, editors, OS
+*.log
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

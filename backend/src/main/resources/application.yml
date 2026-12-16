@@ -1,0 +1,34 @@
+server:
+  port: ${PORT:8080}
+  servlet:
+    session:
+      timeout: 8h
+      cookie:
+        name: LEDGERLY_SESSION
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+spring:
+  application:
+    name: ledgerly
+  datasource:
+    # Request-serving connection: a role that owns nothing and is subject to row-level security.
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/ledgerly}
+    username: ${DB_USERNAME:ledgerly_app}
+    password: ${DB_PASSWORD:ledgerly_app}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+  flyway:
+    # Migrations run as the schema owner, never as the app role.
+    url: ${DB_MIGRATION_URL:${DB_URL:jdbc:postgresql://127.0.0.1:5432/ledgerly}}
+    user: ${DB_MIGRATION_USERNAME:ledgerly_owner}
+    password: ${DB_MIGRATION_PASSWORD:ledgerly_owner}
+    locations: classpath:db/migration,classpath:db/demo
+    placeholders:
+      appRole: ${DB_USERNAME:ledgerly_app}
+  session:
+    jdbc:
+      initialize-schema: never
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
