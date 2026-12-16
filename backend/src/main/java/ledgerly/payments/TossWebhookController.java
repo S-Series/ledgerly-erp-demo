@@ -116,10 +116,15 @@ class TossWebhookController {
 		}
 		byte[] expected = hmac(securityKey, body, sentAt.strip());
 		boolean matches = false;
-		for (String candidate : signature.strip().substring(3).split(",")) {
+		// The header lists one or more signatures, each with its own version prefix: "v1:AAA,v1:BBB".
+		for (String listed : signature.strip().split(",")) {
+			String candidate = listed.strip();
+			if (!candidate.startsWith("v1:")) {
+				continue;
+			}
 			try {
 				// Every candidate is compared, in constant time each; no early exit on a match.
-				matches |= MessageDigest.isEqual(expected, Base64.getDecoder().decode(candidate.strip()));
+				matches |= MessageDigest.isEqual(expected, Base64.getDecoder().decode(candidate.substring(3).strip()));
 			} catch (IllegalArgumentException e) {
 				// Not base64: cannot match.
 			}

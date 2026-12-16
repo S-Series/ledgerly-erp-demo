@@ -140,7 +140,8 @@ class TossPaymentsIntegrationTest extends BillingTestSupport {
 	Reply notifyToss(String body, String key, OffsetDateTime sentAt) {
 		List<String> headers = new ArrayList<>();
 		if (key != null) {
-			headers.addAll(List.of("tosspayments-webhook-signature", "v1:" + sign(key, body, sentAt.toString()) + ",bm90LXRoaXMtb25l",
+			// As Toss sends it: several signatures, each with its own prefix, and any one of them may be the match.
+			headers.addAll(List.of("tosspayments-webhook-signature", "v1:bm90LXRoaXMtb25l,v1:" + sign(key, body, sentAt.toString()),
 					"tosspayments-webhook-transmission-time", sentAt.toString()));
 		}
 		return call("POST", "/webhooks/toss", null, body, headers.toArray(String[]::new));
