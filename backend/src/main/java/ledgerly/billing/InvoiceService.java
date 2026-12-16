@@ -51,12 +51,12 @@ public class InvoiceService {
 			long total, String returnNo, Instant createdAt) {}
 
 	public record Invoice(UUID id, String invoiceNo, UUID orderId, String orderNo, UUID customerId, String customerCode,
-			String customerName, LocalDate invoiceDate, String currency, long subtotal, long tax, long total, long paidAmount,
+			String customerName, LocalDate invoiceDate, LocalDate dueDate, String currency, long subtotal, long tax, long total, long paidAmount,
 			long creditedAmount, long openAmount, String status, UUID createdBy, Instant createdAt, List<InvoiceLine> lines,
 			List<CreditNote> creditNotes, List<Application> applications) {}
 
 	public record InvoiceSummary(UUID id, String invoiceNo, UUID orderId, String orderNo, UUID customerId, String customerCode,
-			String customerName, LocalDate invoiceDate, String currency, long total, long paidAmount, long creditedAmount,
+			String customerName, LocalDate invoiceDate, LocalDate dueDate, String currency, long total, long paidAmount, long creditedAmount,
 			long openAmount, String status, Instant createdAt) {}
 
 	/** {@code replayed} is true when the key had been used before and nothing was posted this time. */
@@ -154,11 +154,12 @@ public class InvoiceService {
 
 		String invoiceNo = numbers.next("IV");
 		UUID invoiceId = jdbc.queryForObject("""
-				INSERT INTO invoices (tenant_id, invoice_no, order_id, customer_id, invoice_date, currency, subtotal, tax, total,
-				    idempotency_key, request_hash, created_by, request_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
-				UUID.class, tenantId, invoiceNo, orderId, order.get("customer_id"), date, order.get("currency"), subtotal, tax, total,
-				key, hash, scope.userId(), RequestIdFilter.current());
+				INSERT INTO invoices (tenant_id, invoice_no, order_id, customer_id, invoice_date, due_date, currency, subtotal, tax,
+				    total, idempotency_key, request_hash, created_by, request_id)
+				SELECT ?, ?, ?, c.id, ?, ?::date + c.payment_terms_days, ?, ?, ?, ?, ?, ?, ?, ?
+				FROM customers c WHERE c.tenant_id = ? AND c.id = ? RETURNING id""",
+				UUID.class, tenantId, invoiceNo, orderId, date, date, order.get("currency"), subtotal, tax, total,
+				key, hash, scope.userId(), RequestIdFilter.current(), tenantId, order.get("customer_id"));
 		jdbc.batchUpdate("""
 				INSERT INTO invoice_lines (tenant_id, invoice_id, order_id, order_line_id, quantity, unit_price, line_total)
 				VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -220,7 +221,7 @@ public class InvoiceService {
 
 	private static final String SUMMARY_SQL = """
 			SELECT i.id, i.invoice_no, i.order_id, o.order_no, i.customer_id, c.code AS customer_code, c.name AS customer_name,
-			       i.invoice_date, i.currency, i.subtotal, i.tax, i.total, i.paid_amount, i.credited_amount, i.status,
+			       i.invoice_date, i.due_date, i.currency, i.subtotal, i.tax, i.total, i.paid_amount, i.credited_amount, i.status,
 			       i.created_by, i.created_at
 			FROM invoices i
 			JOIN sales_orders o ON o.tenant_id = i.tenant_id AND o.id = i.order_id
@@ -244,7 +245,7 @@ public class InvoiceService {
 				(rs, i) -> new InvoiceSummary(rs.getObject("id", UUID.class), rs.getString("invoice_no"),
 						rs.getObject("order_id", UUID.class), rs.getString("order_no"), rs.getObject("customer_id", UUID.class),
 						rs.getString("customer_code"), rs.getString("customer_name"), rs.getObject("invoice_date", LocalDate.class),
-						rs.getString("currency"), rs.getLong("total"), rs.getLong("paid_amount"), rs.getLong("credited_amount"),
+						rs.getObject("due_date", LocalDate.class), rs.getString("currency"), rs.getLong("total"), rs.getLong("paid_amount"), rs.getLong("credited_amount"),
 						rs.getLong("total") - rs.getLong("paid_amount") - rs.getLong("credited_amount"), rs.getString("status"),
 						rs.getTimestamp("created_at").toInstant()),
 				tenantId, status, status, order, order, customer, customer, open, cursor[0], cursor[0], cursor[1], limit + 1);
@@ -276,8 +277,8 @@ public class InvoiceService {
 		return jdbc.query(SUMMARY_SQL + " AND i.id = ?",
 				(rs, i) -> new Invoice(rs.getObject("id", UUID.class), rs.getString("invoice_no"), rs.getObject("order_id", UUID.class),
 						rs.getString("order_no"), rs.getObject("customer_id", UUID.class), rs.getString("customer_code"),
-						rs.getString("customer_name"), rs.getObject("invoice_date", LocalDate.class), rs.getString("currency"),
-						rs.getLong("subtotal"), rs.getLong("tax"), rs.getLong("total"), rs.getLong("paid_amount"),
+						rs.getString("customer_name"), rs.getObject("invoice_date", LocalDate.class), rs.getObject("due_date", LocalDate.class),
+						rs.getString("currency"), rs.getLong("subtotal"), rs.getLong("tax"), rs.getLong("total"), rs.getLong("paid_amount"),
 						rs.getLong("credited_amount"), rs.getLong("total") - rs.getLong("paid_amount") - rs.getLong("credited_amount"),
 						rs.getString("status"), rs.getObject("created_by", UUID.class), rs.getTimestamp("created_at").toInstant(), lines,
 						credits, applications),

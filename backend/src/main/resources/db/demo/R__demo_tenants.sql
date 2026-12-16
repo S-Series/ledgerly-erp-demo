@@ -25,3 +25,7 @@ WITH demo(tenant_id, local_part, domain, display_name, role) AS (VALUES
 INSERT INTO memberships (tenant_id, user_id, role)
 SELECT d.tenant_id, i.id, d.role FROM demo d JOIN inserted i ON i.email = d.local_part || '@' || d.domain
 ON CONFLICT DO NOTHING;
+
+-- Only these two may receive generated mock data and run the scripted demo scenarios.
+UPDATE tenants SET demo = true
+WHERE id IN ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222') AND NOT demo;
