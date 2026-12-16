@@ -1,9 +1,20 @@
 <script setup lang="ts">
-import { RouterView } from 'vue-router'
+import { RouterLink, RouterView } from 'vue-router'
+import { useSessionStore } from '@/stores/session'
+
+const session = useSessionStore()
 </script>
 
 <template>
   <main>
-    <RouterView />
+    <nav v-if="session.me">
+      <RouterLink to="/">홈</RouterLink>
+      <RouterLink to="/customers">거래처</RouterLink>
+      <RouterLink to="/items">품목</RouterLink>
+      <RouterLink to="/warehouses">창고</RouterLink>
+      <RouterLink to="/stock">재고</RouterLink>
+    </nav>
+    <!-- Keyed by path so the three catalog screens do not share one component's state. -->
+    <RouterView :key="$route.path" />
   </main>
 </template>

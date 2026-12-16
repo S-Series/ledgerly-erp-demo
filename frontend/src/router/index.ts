@@ -1,12 +1,18 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
+import CatalogView from '@/views/CatalogView.vue'
 import HomeView from '@/views/HomeView.vue'
 import LoginView from '@/views/LoginView.vue'
+import StockView from '@/views/StockView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/', name: 'home', component: HomeView },
+    { path: '/customers', name: 'customers', component: CatalogView, props: { kind: 'customers' } },
+    { path: '/items', name: 'items', component: CatalogView, props: { kind: 'items' } },
+    { path: '/warehouses', name: 'warehouses', component: CatalogView, props: { kind: 'warehouses' } },
+    { path: '/stock', name: 'stock', component: StockView },
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
   ],
 })

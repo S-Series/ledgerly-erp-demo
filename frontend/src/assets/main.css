@@ -13,6 +13,12 @@ main {
   margin: 0 auto;
   padding: 24px;
 }
+nav {
+  margin-bottom: 16px;
+}
+nav a {
+  margin-right: 12px;
+}
 section {
   background: #fff;
   border: 1px solid #d0d7de;

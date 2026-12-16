@@ -16,11 +16,16 @@ export class ApiError extends Error {
 }
 
 /** All calls go to the same origin; the session cookie is HttpOnly and never read here. */
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: body === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (response.status === 204) {
@@ -78,5 +83,66 @@ export interface AuditEntry {
   beforeState: string | null
   afterState: string | null
   requestId: string | null
+  createdAt: string
+}
+
+/** One page of a keyset-paginated list; `nextCursor` is null on the last page. */
+export interface Page<T> {
+  items: T[]
+  nextCursor: string | null
+}
+
+export type Status = 'ACTIVE' | 'INACTIVE'
+
+export interface Customer {
+  id: string
+  code: string
+  name: string
+  creditLimit: number
+  status: Status
+  version: number
+}
+
+export interface Item {
+  id: string
+  sku: string
+  name: string
+  unit: string
+  unitPrice: number
+  status: Status
+  version: number
+}
+
+export interface Warehouse {
+  id: string
+  code: string
+  name: string
+  version: number
+}
+
+export interface Balance {
+  itemId: string
+  sku: string
+  itemName: string
+  unit: string
+  warehouseId: string
+  warehouseCode: string
+  onHand: number
+  reserved: number
+  available: number
+  updatedAt: string
+}
+
+export interface Movement {
+  id: number
+  itemId: string
+  sku: string
+  warehouseId: string
+  warehouseCode: string
+  type: 'RECEIPT' | 'ADJUSTMENT' | 'RESERVE' | 'RELEASE'
+  quantity: number
+  onHandAfter: number
+  reservedAfter: number
+  reason: string | null
   createdAt: string
 }
