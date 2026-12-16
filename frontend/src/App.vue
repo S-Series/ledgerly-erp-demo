@@ -14,6 +14,9 @@ const session = useSessionStore()
       <RouterLink to="/warehouses">창고</RouterLink>
       <RouterLink to="/stock">재고</RouterLink>
       <RouterLink to="/orders">수주</RouterLink>
+      <RouterLink to="/invoices">청구</RouterLink>
+      <RouterLink to="/receipts">입금</RouterLink>
+      <RouterLink v-if="session.can('ledger:read')" to="/ledger">원장</RouterLink>
     </nav>
     <!-- Keyed by path so screens that share a component (the three catalogs, new and edit order) do not share its state. -->
     <RouterView :key="$route.path" />

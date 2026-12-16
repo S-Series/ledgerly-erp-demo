@@ -248,3 +248,179 @@ export interface TimelineEntry {
   detail: string | null
   document: { type: 'SHIPMENT' | 'RETURN'; number: string; lines: { sku: string; itemName: string; quantity: number }[] } | null
 }
+export type InvoiceStatus = 'OPEN' | 'PARTIALLY_PAID' | 'PAID' | 'VOID'
+
+export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
+  OPEN: '미수',
+  PARTIALLY_PAID: '부분 수금',
+  PAID: '수금 완료',
+  VOID: '취소(전액 대변)',
+}
+
+export interface InvoiceSummary {
+  id: string
+  invoiceNo: string
+  orderId: string
+  orderNo: string
+  customerId: string
+  customerCode: string
+  customerName: string
+  invoiceDate: string
+  currency: string
+  total: number
+  paidAmount: number
+  creditedAmount: number
+  openAmount: number
+  status: InvoiceStatus
+  createdAt: string
+}
+
+/** One movement of money between a receipt and an invoice; a negative amount takes an earlier one back. */
+export interface Application {
+  id: string
+  receiptId: string
+  receiptNo: string
+  invoiceId: string
+  invoiceNo: string
+  amount: number
+  reason: 'AUTO_MATCH' | 'MANUAL' | 'INVOICE_CREDITED' | 'RECEIPT_REVERSED'
+  createdAt: string
+}
+
+export const APPLICATION_REASON_LABELS: Record<Application['reason'], string> = {
+  AUTO_MATCH: '자동 매칭',
+  MANUAL: '수동 매칭',
+  INVOICE_CREDITED: '청구 감액으로 되돌림',
+  RECEIPT_REVERSED: '입금 취소로 되돌림',
+}
+
+export interface CreditNote {
+  id: string
+  creditNo: string
+  kind: 'RETURN' | 'VOID'
+  reason: string
+  creditDate: string
+  subtotal: number
+  tax: number
+  total: number
+  returnNo: string | null
+}
+
+export interface Invoice extends InvoiceSummary {
+  subtotal: number
+  tax: number
+  lines: {
+    id: string
+    sku: string
+    itemName: string
+    unit: string
+    quantity: number
+    unitPrice: number
+    lineTotal: number
+    creditedQty: number
+  }[]
+  creditNotes: CreditNote[]
+  applications: Application[]
+}
+
+export type ReceiptStatus = 'UNMATCHED' | 'PARTIALLY_APPLIED' | 'APPLIED' | 'REVERSED'
+
+export const RECEIPT_STATUS_LABELS: Record<ReceiptStatus, string> = {
+  UNMATCHED: '미매칭',
+  PARTIALLY_APPLIED: '일부 적용',
+  APPLIED: '적용 완료',
+  REVERSED: '입금 취소',
+}
+
+export interface Receipt {
+  id: string
+  receiptNo: string
+  customerId: string | null
+  customerCode: string | null
+  customerName: string | null
+  receiptDate: string
+  valueDate: string
+  amount: number
+  appliedAmount: number
+  unappliedAmount: number
+  status: ReceiptStatus
+  payerName: string | null
+  memo: string | null
+  bankAccountNo: string
+  reversalReason: string | null
+  applications: Application[]
+}
+
+export interface JournalEntry {
+  id: number
+  entryDate: string
+  description: string
+  sourceType: 'INVOICE' | 'CREDIT_NOTE' | 'RECEIPT'
+  sourceId: string
+  reversesEntryId: number | null
+  reversedByEntryId: number | null
+  createdByName: string | null
+  createdAt: string
+  lines: { lineNo: number; accountCode: string; accountName: string; debit: number; credit: number }[]
+}
+
+export interface TrialBalance {
+  year: number | null
+  month: number | null
+  closed: boolean
+  accounts: {
+    code: string
+    name: string
+    opening: number
+    periodDebit: number
+    periodCredit: number
+    closing: number
+  }[]
+  periodDebit: number
+  periodCredit: number
+  closingDebit: number
+  closingCredit: number
+  balanced: boolean
+}
+
+export interface Period {
+  year: number
+  month: number
+  status: 'OPEN' | 'CLOSED'
+  closedByName: string | null
+  closedAt: string | null
+  reason: string | null
+}
+
+export interface Reconciliation {
+  checks: { name: string; account: string; ledger: number; documents: number; difference: number }[]
+  balanced: boolean
+  bankEvents: { id: number; eventId: string; status: string; attempts: number; lastError: string | null; conflicting: boolean }[]
+}
+
+export interface BankEvent {
+  id: number
+  eventId: string
+  status: 'RECEIVED' | 'PROCESSING' | 'PROCESSED' | 'FAILED' | 'QUARANTINED'
+  attempts: number
+  lastError: string | null
+  conflicting: boolean
+  accountNo: string | null
+  payload: string
+  receivedAt: string
+  receiptNo: string | null
+}
+
+export interface MockBankStatus {
+  enabled: boolean
+  accounts: { accountNo: string; bankName: string }[]
+}
+
+export type MockBankMode = 'NORMAL' | 'DUPLICATE' | 'DELAYED' | 'WRONG_AMOUNT'
+
+export interface MockBankSent {
+  eventId: string
+  mode: MockBankMode
+  deliveries: { httpStatus: number; body: string }[]
+  scheduledInSeconds: number | null
+}

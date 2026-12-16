@@ -2,10 +2,14 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import CatalogView from '@/views/CatalogView.vue'
 import HomeView from '@/views/HomeView.vue'
+import InvoiceDetailView from '@/views/InvoiceDetailView.vue'
+import InvoicesView from '@/views/InvoicesView.vue'
+import LedgerView from '@/views/LedgerView.vue'
 import LoginView from '@/views/LoginView.vue'
 import OrderDetailView from '@/views/OrderDetailView.vue'
 import OrderFormView from '@/views/OrderFormView.vue'
 import OrdersView from '@/views/OrdersView.vue'
+import ReceiptsView from '@/views/ReceiptsView.vue'
 import StockView from '@/views/StockView.vue'
 
 const router = createRouter({
@@ -20,6 +24,10 @@ const router = createRouter({
     { path: '/orders/new', name: 'order-new', component: OrderFormView },
     { path: '/orders/:id', name: 'order', component: OrderDetailView, props: true },
     { path: '/orders/:id/edit', name: 'order-edit', component: OrderFormView, props: true },
+    { path: '/invoices', name: 'invoices', component: InvoicesView },
+    { path: '/invoices/:id', name: 'invoice', component: InvoiceDetailView, props: true },
+    { path: '/receipts', name: 'receipts', component: ReceiptsView },
+    { path: '/ledger', name: 'ledger', component: LedgerView },
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
   ],
 })

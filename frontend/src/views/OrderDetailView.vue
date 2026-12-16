@@ -4,8 +4,12 @@ import { RouterLink } from 'vue-router'
 import {
   api,
   ApiError,
+  INVOICE_STATUS_LABELS,
   ORDER_STATUS_LABELS,
+  type Invoice,
+  type InvoiceSummary,
   type Order,
+  type Page,
   type Shipment,
   type TimelineEntry,
 } from '@/api/client'
@@ -17,6 +21,7 @@ const session = useSessionStore()
 const order = ref<Order | null>(null)
 const shipments = ref<Shipment[]>([])
 const timeline = ref<TimelineEntry[]>([])
+const invoices = ref<InvoiceSummary[]>([])
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
@@ -41,6 +46,7 @@ const ACTION_LABELS: Record<string, string> = {
   ORDER_ALLOCATED: '재고 할당',
   ORDER_SHIPPED: '출고',
   ORDER_RETURNED: '반품',
+  ORDER_INVOICED: '청구',
   ORDER_CANCELLED: '취소',
   ORDER_CLOSED: '마감',
 }
@@ -53,6 +59,10 @@ const status = computed(() => order.value?.status)
 const canOrder = computed(() => session.can('sales:order'))
 const canApprove = computed(() => session.can('sales:approve'))
 const canShip = computed(() => session.can('inventory:ship'))
+/** Something has shipped; whether any of it is still uninvoiced is the server's answer. */
+const canInvoice = computed(
+  () => session.can('billing:invoice') && ['PARTIALLY_SHIPPED', 'SHIPPED', 'CLOSED'].includes(status.value ?? ''),
+)
 const isOwn = computed(
   () => order.value?.createdBy === session.me?.userId || order.value?.submittedBy === session.me?.userId,
 )
@@ -69,12 +79,14 @@ function message(e: unknown): string {
 }
 
 async function load() {
-  const [loaded, shipmentList, entries] = await Promise.all([
+  const [loaded, shipmentList, entries, invoiceList] = await Promise.all([
     api<Order>('GET', `/api/orders/${props.id}`),
     api<Shipment[]>('GET', `/api/orders/${props.id}/shipments`),
     api<TimelineEntry[]>('GET', `/api/orders/${props.id}/timeline`),
+    api<Page<InvoiceSummary>>('GET', `/api/invoices?orderId=${props.id}&limit=200`),
   ])
   order.value = loaded
+  invoices.value = invoiceList.items
   shipments.value = shipmentList
   timeline.value = entries
   for (const line of loaded.lines) {
@@ -132,6 +144,22 @@ function ship() {
   return run('출고했어요.', async () => {
     await api<Shipment>('POST', `/api/orders/${props.id}/shipments`, { lines }, { 'Idempotency-Key': keys.ship! })
     delete keys.ship
+  })
+}
+
+function invoice() {
+  keys.invoice ??= crypto.randomUUID()
+  return run('출고됐지만 아직 청구하지 않은 수량을 청구했어요.', async () => {
+    try {
+      await api<Invoice>('POST', `/api/orders/${props.id}/invoices`, undefined, { 'Idempotency-Key': keys.invoice! })
+    } catch (e) {
+      // A refusal is a clear answer too: the next press is a new request.
+      if (e instanceof ApiError) {
+        delete keys.invoice
+      }
+      throw e
+    }
+    delete keys.invoice
   })
 }
 
@@ -237,6 +265,10 @@ onMounted(async () => {
         <button type="button" :disabled="busy || !hasReserved" @click="ship">위 수량으로 출고</button>
         <span v-if="!hasReserved"> 할당된 재고가 없어요.</span>
       </p>
+      <p v-if="canInvoice">
+        <button type="button" :disabled="busy" @click="invoice">청구 생성</button>
+        출고됐지만 아직 청구하지 않은 수량 전부를 청구 한 건으로 만들어요.
+      </p>
       <p v-if="canCancel || canClose">
         <input v-model="reason" type="text" maxlength="200" placeholder="사유" aria-label="취소 또는 마감 사유" />
         <button v-if="canCancel" type="button" :disabled="busy || !reason.trim()" @click="act('cancel', '취소했어요.', true)">
@@ -292,6 +324,26 @@ onMounted(async () => {
           </button>
         </p>
       </div>
+    </section>
+
+    <section v-if="invoices.length">
+      <h2>청구</h2>
+      <table>
+        <thead>
+          <tr><th>청구번호</th><th>청구일</th><th>상태</th><th>합계</th><th>수금</th><th>감액</th><th>잔액</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in invoices" :key="row.id">
+            <td><RouterLink :to="`/invoices/${row.id}`">{{ row.invoiceNo }}</RouterLink></td>
+            <td>{{ row.invoiceDate }}</td>
+            <td>{{ INVOICE_STATUS_LABELS[row.status] }}</td>
+            <td>{{ row.total.toLocaleString() }}</td>
+            <td>{{ row.paidAmount.toLocaleString() }}</td>
+            <td>{{ row.creditedAmount.toLocaleString() }}</td>
+            <td>{{ row.openAmount.toLocaleString() }}</td>
+          </tr>
+        </tbody>
+      </table>
     </section>
 
     <section>
