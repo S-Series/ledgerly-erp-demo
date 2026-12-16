@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # The same major version as the deployed database (Neon, PostgreSQL 18).
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -54,3 +55,21 @@ jobs:
       - run: npx oxlint .
       - run: npx eslint .
       - run: npm run build
+
+  # The image that is deployed: frontend build, jar, runtime. Built here so that a broken
+  # Dockerfile fails the pipeline.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t ledgerly:ci .
+      - name: The image runs as a non-root user and carries the frontend
+        run: |
+          test "$(docker run --rm --entrypoint id ledgerly:ci -u)" = "10001"
+          docker create --name probe ledgerly:ci
+          docker cp probe:/app/app.jar app.jar
+          docker rm probe
+          unzip -l app.jar > contents.txt
+          grep -q 'BOOT-INF/classes/static/index.html' contents.txt
+          grep -q 'BOOT-INF/classes/static/assets/' contents.txt

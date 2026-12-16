@@ -5,6 +5,9 @@ node_modules/
 *.tsbuildinfo
 .eslintcache
 
+# The frontend build copied into the jar (see Dockerfile and backend\package.ps1)
+backend/src/main/resources/static/
+
 # Local environment and secrets
 .env
 .env.*

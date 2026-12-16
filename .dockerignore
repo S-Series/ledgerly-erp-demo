@@ -1,0 +1,12 @@
+.git
+.github
+**/node_modules
+**/dist
+**/target
+**/.env
+**/.env.*
+**/*.local
+**/*.log
+backend/src/main/resources/static
+README.md
+docker-compose.yml

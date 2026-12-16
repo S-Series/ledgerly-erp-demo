@@ -1,0 +1,11 @@
+# Railway: build the Dockerfile at the repository root and run it as one service.
+# The region (Singapore, next to the database) and every variable are set in Railway, not here.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 120
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
