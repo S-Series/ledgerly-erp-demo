@@ -139,11 +139,15 @@ class OrderStore {
 				WHERE tenant_id = ? AND id = ? AND reserved_qty >= ?""", quantity, quantity, tenantId, lineId, quantity));
 	}
 
-	/** Refuses to count more returned than was shipped. */
-	void addReturned(UUID tenantId, UUID lineId, long quantity) {
+	/**
+	 * Refuses to count more returned than was shipped. {@code credited} is the part of the return
+	 * that had been invoiced and was credited; both figures change in one statement because the
+	 * line's constraints tie them together (invoiced + returned - credited can never exceed shipped).
+	 */
+	void addReturned(UUID tenantId, UUID lineId, long quantity, long credited) {
 		exactlyOne(jdbc.update("""
-				UPDATE sales_order_lines SET returned_qty = returned_qty + ?
-				WHERE tenant_id = ? AND id = ? AND returned_qty + ? <= shipped_qty""", quantity, tenantId, lineId, quantity));
+				UPDATE sales_order_lines SET returned_qty = returned_qty + ?, credited_qty = credited_qty + ?
+				WHERE tenant_id = ? AND id = ? AND returned_qty + ? <= shipped_qty""", quantity, credited, tenantId, lineId, quantity));
 	}
 
 	private static void exactlyOne(int updated) {

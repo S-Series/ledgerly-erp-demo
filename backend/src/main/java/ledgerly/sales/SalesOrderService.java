@@ -81,8 +81,8 @@ public class SalesOrderService {
 	private record Priced(String customerCode, String warehouseCode, String currency, int taxRateBps, long subtotal, long tax,
 			long total, List<PricedLine> lines) {}
 
-	/** Orders whose totals count against the customer's credit limit. Invoices and payments refine this later. */
-	private static final String CREDIT_STATUSES = "'PENDING_APPROVAL', 'CONFIRMED', 'PARTIALLY_SHIPPED', 'SHIPPED'";
+	/** Orders that may still ship: their whole unbilled remainder counts against the customer's credit limit. */
+	private static final String OPEN_STATUSES = "'PENDING_APPROVAL', 'CONFIRMED', 'PARTIALLY_SHIPPED', 'SHIPPED'";
 
 	private final JdbcTemplate jdbc;
 	private final OrderStore orders;
@@ -194,10 +194,17 @@ public class SalesOrderService {
 
 	/**
 	 * Sends a draft on. It is confirmed at once unless a second person has to look at it: when its
-	 * total is above the tenant's approval limit, or when it would take the customer's open orders
-	 * above the customer's credit limit. The reasons are stored on the order.
+	 * total is above the tenant's approval limit, or when it would take the customer's credit
+	 * exposure above the customer's credit limit. The reasons are stored on the order.
 	 *
-	 * <p>The customer row is locked while the open orders are added up, so two orders of one
+	 * <p>Credit exposure is what the customer owes plus what they are about to owe: the open
+	 * balance of their invoices (total − paid − credited), plus the value not yet invoiced of
+	 * their other orders. For an order that can still ship that is everything ordered and not yet
+	 * invoiced; for a closed order only what was shipped and not yet invoiced. The value includes
+	 * tax at the order's own rate. Money the customer has paid without it being applied to an
+	 * invoice does not lower the figure.
+	 *
+	 * <p>The customer row is locked while the figures are added up, so two orders of one
 	 * customer submitted at the same moment cannot both fit into the same remaining credit.
 	 */
 	@Transactional
@@ -217,17 +224,24 @@ public class SalesOrderService {
 		Map<String, Object> figures = jdbc.queryForMap("""
 				SELECT (SELECT credit_limit FROM customers WHERE tenant_id = ? AND id = ?) AS credit_limit,
 				       (SELECT order_approval_limit FROM tenants WHERE id = ?) AS approval_limit,
-				       (SELECT coalesce(sum(total), 0)::bigint FROM sales_orders
-				        WHERE tenant_id = ? AND customer_id = ? AND id <> ? AND status IN (%s)) AS exposure,
+				       (SELECT coalesce(sum(total - paid_amount - credited_amount), 0)::bigint FROM invoices
+				        WHERE tenant_id = ? AND customer_id = ?) AS receivables,
+				       (SELECT coalesce(sum(u.subtotal + (u.subtotal * o.tax_rate_bps + 5000) / 10000), 0)::bigint
+				        FROM sales_orders o
+				        JOIN LATERAL (
+				            SELECT coalesce(sum(l.unit_price * (CASE WHEN o.status IN (%s) THEN l.quantity ELSE l.shipped_qty END
+				                       - l.invoiced_qty - (l.returned_qty - l.credited_qty))), 0)::bigint AS subtotal
+				            FROM sales_order_lines l WHERE l.tenant_id = o.tenant_id AND l.order_id = o.id) u ON true
+				        WHERE o.tenant_id = ? AND o.customer_id = ? AND o.id <> ? AND o.status IN (%s, 'CLOSED')) AS unbilled,
 				       (SELECT count(*) FROM sales_order_lines l JOIN items i ON i.tenant_id = l.tenant_id AND i.id = l.item_id
-				        WHERE l.tenant_id = ? AND l.order_id = ? AND i.status <> 'ACTIVE') AS inactive_items""".formatted(CREDIT_STATUSES),
-				tenantId, order.customerId(), tenantId, tenantId, order.customerId(), id, tenantId, id);
+				        WHERE l.tenant_id = ? AND l.order_id = ? AND i.status <> 'ACTIVE') AS inactive_items""".formatted(OPEN_STATUSES, OPEN_STATUSES),
+				tenantId, order.customerId(), tenantId, tenantId, order.customerId(), tenantId, order.customerId(), id, tenantId, id);
 		if (((Number) figures.get("inactive_items")).longValue() > 0) {
 			throw new ApiException(HttpStatus.CONFLICT, "ITEM_INACTIVE", "The order contains an inactive item");
 		}
 		long creditLimit = ((Number) figures.get("credit_limit")).longValue();
 		long approvalLimit = ((Number) figures.get("approval_limit")).longValue();
-		long exposure = ((Number) figures.get("exposure")).longValue();
+		long exposure = ((Number) figures.get("receivables")).longValue() + ((Number) figures.get("unbilled")).longValue();
 		List<String> reasons = new ArrayList<>();
 		if (order.total() > approvalLimit) {
 			reasons.add("ORDER_LIMIT");

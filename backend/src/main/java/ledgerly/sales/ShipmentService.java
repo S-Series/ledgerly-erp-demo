@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import ledgerly.audit.AuditLog;
+import ledgerly.billing.CreditNotes;
 import ledgerly.inventory.InventoryService;
 import ledgerly.platform.ApiException;
 import ledgerly.platform.DocumentNumbers;
@@ -61,15 +62,17 @@ public class ShipmentService {
 	private final DocumentNumbers numbers;
 	private final Idempotency idempotency;
 	private final AuditLog auditLog;
+	private final CreditNotes creditNotes;
 
 	ShipmentService(JdbcTemplate jdbc, OrderStore orders, InventoryService inventory, DocumentNumbers numbers,
-			Idempotency idempotency, AuditLog auditLog) {
+			Idempotency idempotency, AuditLog auditLog, CreditNotes creditNotes) {
 		this.jdbc = jdbc;
 		this.orders = orders;
 		this.inventory = inventory;
 		this.numbers = numbers;
 		this.idempotency = idempotency;
 		this.auditLog = auditLog;
+		this.creditNotes = creditNotes;
 	}
 
 	// --- Shipment -----------------------------------------------------------------------------
@@ -153,7 +156,8 @@ public class ShipmentService {
 	/**
 	 * Takes goods back against the lines of one posted shipment. A shipment line can come back at
 	 * most once in total; the shipment itself is not touched. The goods return to the warehouse the
-	 * order shipped from. The order's status and amounts do not change.
+	 * order shipped from. The order's status and amounts do not change. If the goods had been
+	 * invoiced, the return also posts a credit note against those invoices.
 	 */
 	@Transactional
 	public Posted<SalesReturn> returnGoods(UUID shipmentId, String reason, List<LineQuantity> requested, UUID key) {
@@ -200,20 +204,24 @@ public class ShipmentService {
 		List<ShipmentLine> ordered = new ArrayList<>(shipmentLines.values());
 		ordered.sort(Comparator.comparing(line -> orderLines.get(line.orderLineId()).itemId()));
 		List<Map<String, Object>> returned = new ArrayList<>();
+		Map<UUID, Long> returnedByOrderLine = new LinkedHashMap<>();
 		for (ShipmentLine line : ordered) {
 			long quantity = quantities.getOrDefault(line.id(), 0L);
 			if (quantity == 0) {
 				continue;
 			}
 			OrderLine orderLine = orderLines.get(line.orderLineId());
-			orders.addReturned(tenantId, orderLine.id(), quantity);
 			inventory.receiveReturn(orderLine.itemId(), order.warehouseId(), quantity, reason, "SALES_RETURN", returnNo,
 					Idempotency.derive(key, line.id()));
 			jdbc.update("""
 					INSERT INTO sales_return_lines (tenant_id, return_id, shipment_id, shipment_line_id, quantity)
 					VALUES (?, ?, ?, ?, ?)""", tenantId, returnId, shipmentId, line.id(), quantity);
 			returned.add(Map.of("sku", line.sku(), "quantity", quantity));
+			returnedByOrderLine.merge(orderLine.id(), quantity, Long::sum);
 		}
+		// Goods that had already been invoiced are credited in the same transaction as their return.
+		Map<UUID, Long> credited = creditNotes.forReturn(orderId, returnId, returnNo, reason, returnedByOrderLine);
+		returnedByOrderLine.forEach((lineId, quantity) -> orders.addReturned(tenantId, lineId, quantity, credited.getOrDefault(lineId, 0L)));
 		orders.touch(tenantId, order);
 
 		Map<String, Object> after = new LinkedHashMap<>();
