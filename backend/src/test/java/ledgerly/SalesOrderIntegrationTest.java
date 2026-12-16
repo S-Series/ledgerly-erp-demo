@@ -402,7 +402,7 @@ class SalesOrderIntegrationTest {
 		}
 		assertThat(numbers).as("20 consecutive numbers right after the last one").isEqualTo(expected);
 
-		// A creation that fails gives its number back: the next order continues the series.
+		// A creation that is refused takes no number: the next order continues the series.
 		assertThat(call("POST", "/api/orders", login(SALES), orderBody(world, null, UUID.randomUUID(), 1)).status()).isEqualTo(404);
 		assertThat(sequence(createOrder(SALES, world, item, 1).text("orderNo"))).isEqualTo(before + RACERS + 1);
 	}
