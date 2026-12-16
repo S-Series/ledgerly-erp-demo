@@ -480,3 +480,82 @@ export interface MockBankSent {
   deliveries: { httpStatus: number; body: string }[]
   scheduledInSeconds: number | null
 }
+
+export interface AgingRow {
+  customerId: string
+  customerCode: string
+  customerName: string
+  invoices: number
+  oldestDueDate: string
+  current: number
+  days1to30: number
+  days31to60: number
+  days61to90: number
+  over90: number
+  total: number
+}
+
+export interface AgingReport {
+  asOf: string
+  customers: AgingRow[]
+  current: number
+  days1to30: number
+  days31to60: number
+  days61to90: number
+  over90: number
+  total: number
+  ledgerBalance: number
+  difference: number
+}
+
+export interface StockReport {
+  warehouseId: string | null
+  method: string
+  items: {
+    itemId: string
+    sku: string
+    name: string
+    unit: string
+    onHand: number
+    reserved: number
+    available: number
+    standardCost: number
+    unitPrice: number
+    costValue: number
+    saleValue: number
+  }[]
+  onHand: number
+  reserved: number
+  costValue: number
+  saleValue: number
+  itemsWithoutCost: number
+}
+
+export interface MonthlySalesReport {
+  from: string
+  to: string
+  months: {
+    month: string
+    orders: number
+    ordered: number
+    shippedQuantity: number
+    shipped: number
+    returned: number
+    invoices: number
+    invoiced: number
+    credited: number
+    collected: number
+    collectionsReversed: number
+  }[]
+}
+
+export interface DemoStatus {
+  demoTenant: boolean
+  mockBank: boolean
+}
+
+export interface DemoOutcome {
+  scenario: string
+  log: string[]
+  facts: Record<string, string | number | null>
+}
