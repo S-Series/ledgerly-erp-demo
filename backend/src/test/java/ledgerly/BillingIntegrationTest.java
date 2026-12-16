@@ -948,11 +948,20 @@ class BillingIntegrationTest extends BillingTestSupport {
 				       (SELECT coalesce(sum(credit - debit), 0) FROM journal_lines l WHERE l.tenant_id = t.id AND account_code = '2200')
 				     - (SELECT coalesce(sum(amount - applied_amount), 0) FROM receipts r WHERE r.tenant_id = t.id AND reversed_at IS NULL) AS advances,
 				       (SELECT coalesce(sum(debit - credit), 0) FROM journal_lines l WHERE l.tenant_id = t.id AND account_code = '1100')
-				     - (SELECT coalesce(sum(amount), 0) FROM receipts r WHERE r.tenant_id = t.id AND reversed_at IS NULL) AS cash
+				     - (SELECT coalesce(sum(amount), 0) FROM receipts r
+				        WHERE r.tenant_id = t.id AND reversed_at IS NULL AND payment_attempt_id IS NULL) AS cash,
+				       -- Since phase 5 money that came through a payment gateway sits in the clearing account, not in the bank.
+				       (SELECT coalesce(sum(debit - credit), 0) FROM journal_lines l WHERE l.tenant_id = t.id AND account_code = '1150')
+				     - (SELECT coalesce(sum(amount), 0) FROM receipts r
+				        WHERE r.tenant_id = t.id AND reversed_at IS NULL AND payment_attempt_id IS NOT NULL) AS clearing,
+				       (SELECT coalesce(sum(amount), 0) FROM receipts r
+				        WHERE r.tenant_id = t.id AND reversed_at IS NULL AND payment_attempt_id IS NOT NULL)
+				     - (SELECT coalesce(sum(amount - canceled_amount), 0) FROM payment_attempts p
+				        WHERE p.tenant_id = t.id AND p.status IN ('DONE', 'PARTIAL_CANCELED', 'CANCELED')) AS gateway
 				FROM tenants t"""));
 		assertThat(tenants).extracting(row -> row.get("id")).contains(MOA, NURI, t.id());
 		for (Map<String, Object> row : tenants) {
-			for (String figure : List.of("imbalance", "receivables", "advances", "cash")) {
+			for (String figure : List.of("imbalance", "receivables", "advances", "cash", "clearing", "gateway")) {
 				assertThat(((Number) row.get(figure)).longValue()).as("%s of tenant %s", figure, row.get("id")).isZero();
 			}
 		}
@@ -989,8 +998,19 @@ class BillingIntegrationTest extends BillingTestSupport {
 				    AND p.year = extract(year FROM e.entry_date) AND p.month = extract(month FROM e.entry_date)
 				WHERE p.status = 'CLOSED' AND e.created_at > p.closed_at""");
 		broken.put("processed bank events without exactly one receipt", """
-				SELECT count(*) FROM bank_events e WHERE e.status = 'PROCESSED'
+				SELECT count(*) FROM bank_events e WHERE e.status = 'PROCESSED' AND e.source <> 'TOSS'
 				    AND (SELECT count(*) FROM receipts r WHERE r.bank_event_id = e.id) <> 1""");
+		// A Toss notification is not a deposit: it only says "look at this payment", and the receipt hangs on the attempt.
+		broken.put("gateway notifications with a receipt of their own", """
+				SELECT count(*) FROM bank_events e WHERE e.source = 'TOSS'
+				    AND EXISTS (SELECT 1 FROM receipts r WHERE r.bank_event_id = e.id)""");
+		broken.put("payment attempts whose standing receipt is not what the gateway still holds", """
+				SELECT count(*) FROM payment_attempts p WHERE p.status IN ('DONE', 'PARTIAL_CANCELED', 'CANCELED')
+				    AND p.amount - p.canceled_amount <> (SELECT coalesce(sum(r.amount), 0) FROM receipts r
+				        WHERE r.payment_attempt_id = p.id AND r.reversed_at IS NULL)""");
+		broken.put("receipts of payment attempts that were never approved", """
+				SELECT count(*) FROM receipts r JOIN payment_attempts p ON p.id = r.payment_attempt_id
+				WHERE p.status NOT IN ('DONE', 'PARTIAL_CANCELED', 'CANCELED')""");
 		broken.put("receipts of events that were not processed", """
 				SELECT count(*) FROM receipts r JOIN bank_events e ON e.id = r.bank_event_id WHERE e.status <> 'PROCESSED'""");
 		broken.forEach((what, query) -> {
@@ -1005,7 +1025,7 @@ class BillingIntegrationTest extends BillingTestSupport {
 			Reply trialBalance = ok(call("GET", "/api/ledger/trial-balance", login(accounting), null));
 			assertThat(trialBalance.body().get("balanced").asBoolean()).as(accounting).isTrue();
 			assertThat(trialBalance.body().get("closingDebit").asLong()).isEqualTo(trialBalance.body().get("closingCredit").asLong());
-			assertThat(trialBalance.body().get("accounts")).hasSize(6);
+			assertThat(trialBalance.body().get("accounts")).hasSize(7);
 		}
 	}
 }
