@@ -10,5 +10,12 @@ public final class Permission {
 	/** Record stock receipts and adjustments. */
 	public static final String INVENTORY_ADJUST = "inventory:adjust";
 
+	/** Create, edit, submit, cancel and close sales orders. Reading them needs no permission. */
+	public static final String SALES_ORDER = "sales:order";
+	/** Approve or reject an order that waits for approval. Never the order's own author. */
+	public static final String SALES_APPROVE = "sales:approve";
+	/** Post shipments and returns. */
+	public static final String INVENTORY_SHIP = "inventory:ship";
+
 	private Permission() {}
 }

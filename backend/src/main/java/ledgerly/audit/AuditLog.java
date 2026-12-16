@@ -7,6 +7,7 @@ import java.util.UUID;
 import ledgerly.platform.RequestIdFilter;
 import ledgerly.platform.TenantContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +21,13 @@ import tools.jackson.databind.json.JsonMapper;
 public class AuditLog {
 	public record Entry(long id, UUID actorUserId, String action, String targetType, String targetId,
 			String beforeState, String afterState, String requestId, Instant createdAt) {}
+
+	private static final String COLUMNS =
+			"id, actor_user_id, action, target_type, target_id, before_state::text, after_state::text, request_id, created_at";
+	private static final RowMapper<Entry> MAPPER = (rs, i) -> new Entry(rs.getLong("id"),
+			rs.getObject("actor_user_id", UUID.class), rs.getString("action"), rs.getString("target_type"),
+			rs.getString("target_id"), rs.getString("before_state"), rs.getString("after_state"),
+			rs.getString("request_id"), rs.getTimestamp("created_at").toInstant());
 
 	private final JdbcTemplate jdbc;
 	private final JsonMapper json;
@@ -40,15 +48,19 @@ public class AuditLog {
 				after == null ? null : json.writeValueAsString(after), RequestIdFilter.current());
 	}
 
+	/** Everything recorded about one target, oldest first. */
+	@Transactional(readOnly = true)
+	public List<Entry> history(String targetType, String targetId) {
+		UUID tenantId = TenantContext.required().tenantId();
+		return jdbc.query("SELECT " + COLUMNS
+				+ " FROM audit_log WHERE tenant_id = ? AND target_type = ? AND target_id = ? ORDER BY id LIMIT 1000",
+				MAPPER, tenantId, targetType, targetId);
+	}
+
 	@Transactional(readOnly = true)
 	public List<Entry> recent(Long beforeId, int limit) {
 		UUID tenantId = TenantContext.required().tenantId();
-		return jdbc.query("""
-				SELECT id, actor_user_id, action, target_type, target_id, before_state::text, after_state::text, request_id, created_at
-				FROM audit_log WHERE tenant_id = ? AND id < ? ORDER BY id DESC LIMIT ?""",
-				(rs, i) -> new Entry(rs.getLong("id"), rs.getObject("actor_user_id", UUID.class), rs.getString("action"),
-						rs.getString("target_type"), rs.getString("target_id"), rs.getString("before_state"),
-						rs.getString("after_state"), rs.getString("request_id"), rs.getTimestamp("created_at").toInstant()),
-				tenantId, beforeId == null ? Long.MAX_VALUE : beforeId, limit);
+		return jdbc.query("SELECT " + COLUMNS + " FROM audit_log WHERE tenant_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+				MAPPER, tenantId, beforeId == null ? Long.MAX_VALUE : beforeId, limit);
 	}
 }
