@@ -28,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class Ledger {
 	public static final String CASH = "1100";
+	/** Card payments the gateway has confirmed and not yet paid out. */
+	public static final String GATEWAY_CLEARING = "1150";
 	public static final String RECEIVABLE = "1200";
 	public static final String VAT_PAYABLE = "2100";
 	public static final String ADVANCES = "2200";

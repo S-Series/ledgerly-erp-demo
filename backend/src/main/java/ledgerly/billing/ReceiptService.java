@@ -58,22 +58,44 @@ public class ReceiptService {
 
 	public record Receipt(UUID id, String receiptNo, UUID customerId, String customerCode, String customerName,
 			LocalDate receiptDate, LocalDate valueDate, long amount, long appliedAmount, long unappliedAmount, String status,
-			String payerName, String memo, String bankAccountNo, String reversalReason, Instant reversedAt, int version,
-			Instant createdAt, List<Application> applications) {
+			String payerName, String memo, String source, String bankAccountNo, UUID paymentAttemptId, String reversalReason,
+			Instant reversedAt, int version, Instant createdAt, List<Application> applications) {
 		Receipt withApplications(List<Application> applications) {
 			return new Receipt(id, receiptNo, customerId, customerCode, customerName, receiptDate, valueDate, amount, appliedAmount,
-					unappliedAmount, status, payerName, memo, bankAccountNo, reversalReason, reversedAt, version, createdAt, applications);
+					unappliedAmount, status, payerName, memo, source, bankAccountNo, paymentAttemptId, reversalReason, reversedAt,
+					version, createdAt, applications);
 		}
 	}
 
 	/**
 	 * Money that arrived, as every payment source reports it once it has checked and parsed its own
-	 * notification: where it came from ({@code source} and the source's own {@code externalId}), the
-	 * inbox event that carries the proof, and the plain facts. Nothing below this record knows
-	 * which source it was; a second source only has to produce the same record.
+	 * notification: where it came from ({@code source} and the source's own {@code externalId}),
+	 * the proof it rests on, and the plain facts. Nothing below this record knows which source it
+	 * was; a second source only has to produce the same record.
+	 *
+	 * <p>The proof is one of two things, and the database insists on exactly one: a bank deposit
+	 * names the inbox event and the bank account it arrived on; a gateway payment names the payment
+	 * attempt we started ourselves. A gateway payment also knows which invoice it is for
+	 * ({@code invoiceId}); a bank deposit only has a memo that may mention invoice numbers.
 	 */
-	public record Deposit(String source, String externalId, long bankEventId, UUID bankAccountId, long amount,
-			LocalDate valueDate, String payerName, String memo) {}
+	public record Deposit(String source, String externalId, Long bankEventId, UUID bankAccountId, UUID paymentAttemptId,
+			UUID invoiceId, long amount, LocalDate valueDate, String payerName, String memo) {
+		/** Money a bank reported on one of the tenant's accounts. */
+		public static Deposit fromBank(String source, String externalId, long bankEventId, UUID bankAccountId, long amount,
+				LocalDate valueDate, String payerName, String memo) {
+			return new Deposit(source, externalId, bankEventId, bankAccountId, null, null, amount, valueDate, payerName, memo);
+		}
+
+		/** Money a payment gateway confirmed for one of our own payment attempts. */
+		public static Deposit fromGateway(String source, String externalId, UUID paymentAttemptId, UUID invoiceId, long amount,
+				LocalDate valueDate, String memo) {
+			return new Deposit(source, externalId, null, null, paymentAttemptId, invoiceId, amount, valueDate, null, memo);
+		}
+
+		boolean viaGateway() {
+			return paymentAttemptId != null;
+		}
+	}
 
 	public record Posted(UUID receiptId, boolean replayed) {}
 
@@ -121,9 +143,19 @@ public class ReceiptService {
 			date = today;
 		}
 
-		List<String> references = references(deposit.memo());
-		Map<String, Locked> named = invoices.lockByNumber(tenantId, references).stream()
-				.collect(Collectors.toMap(Locked::invoiceNo, Function.identity()));
+		// A gateway payment was started for one invoice and goes to that one; a bank deposit goes
+		// to the invoices its memo names.
+		List<String> references;
+		Map<String, Locked> named;
+		if (deposit.invoiceId() != null) {
+			Locked target = invoices.lock(tenantId, deposit.invoiceId());
+			references = List.of(target.invoiceNo());
+			named = Map.of(target.invoiceNo(), target);
+		} else {
+			references = references(deposit.memo());
+			named = invoices.lockByNumber(tenantId, references).stream()
+					.collect(Collectors.toMap(Locked::invoiceNo, Function.identity()));
+		}
 		UUID customerId = null;
 		long remaining = deposit.amount();
 		Map<Locked, Long> applied = new LinkedHashMap<>();
@@ -146,10 +178,10 @@ public class ReceiptService {
 
 		String receiptNo = numbers.next("RC");
 		UUID receiptId = jdbc.queryForObject("""
-				INSERT INTO receipts (tenant_id, receipt_no, bank_event_id, bank_account_id, customer_id, receipt_date, value_date,
-				    amount, applied_amount, status, payer_name, memo, created_by, request_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
-				UUID.class, tenantId, receiptNo, deposit.bankEventId(), deposit.bankAccountId(), customerId, date,
+				INSERT INTO receipts (tenant_id, receipt_no, bank_event_id, bank_account_id, payment_attempt_id, customer_id,
+				    receipt_date, value_date, amount, applied_amount, status, payer_name, memo, created_by, request_id)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
+				UUID.class, tenantId, receiptNo, deposit.bankEventId(), deposit.bankAccountId(), deposit.paymentAttemptId(), customerId, date,
 				deposit.valueDate(), deposit.amount(), appliedTotal, status(deposit.amount(), appliedTotal), deposit.payerName(),
 				deposit.memo(), scope.userId(), RequestIdFilter.current());
 		List<Map<String, Object>> appliedTo = new ArrayList<>();
@@ -158,8 +190,9 @@ public class ReceiptService {
 			invoices.adjust(tenantId, entry.getKey().id(), entry.getValue(), 0);
 			appliedTo.add(Map.of("invoiceNo", entry.getKey().invoiceNo(), "amount", entry.getValue()));
 		}
+		// Bank money is in the bank; gateway money is owed to us by the gateway until it pays out.
 		ledger.post(date, "Deposit " + receiptNo, "RECEIPT", receiptNo, List.of(
-				Ledger.Line.debit(Ledger.CASH, deposit.amount()),
+				Ledger.Line.debit(deposit.viaGateway() ? Ledger.GATEWAY_CLEARING : Ledger.CASH, deposit.amount()),
 				Ledger.Line.credit(Ledger.RECEIVABLE, appliedTotal),
 				Ledger.Line.credit(Ledger.ADVANCES, remaining)));
 
@@ -172,6 +205,7 @@ public class ReceiptService {
 		after.put("source", deposit.source());
 		after.put("externalId", deposit.externalId());
 		after.put("bankEventId", deposit.bankEventId());
+		after.put("paymentAttemptId", deposit.paymentAttemptId());
 		auditLog.record("RECEIPT_POSTED", TARGET, receiptId.toString(), null, after);
 		return receiptId;
 	}
@@ -289,6 +323,42 @@ public class ReceiptService {
 	 */
 	@Transactional
 	public UUID reverse(UUID receiptId, String reason) {
+		UUID tenantId = TenantContext.required().tenantId();
+		// What the gateway holds can only come back through the gateway; taking the receipt out of
+		// the books by hand would leave the payment standing there.
+		if (Boolean.TRUE.equals(jdbc.queryForObject(
+				"SELECT EXISTS (SELECT 1 FROM receipts WHERE tenant_id = ? AND id = ? AND payment_attempt_id IS NOT NULL)",
+				Boolean.class, tenantId, receiptId))) {
+			throw new ApiException(HttpStatus.CONFLICT, "GATEWAY_RECEIPT",
+					"This receipt came through the payment gateway; cancel the payment there instead");
+		}
+		return takeBack(receiptId, reason);
+	}
+
+	/**
+	 * A payment source took back all or part of a deposit it had reported. Phase 4 has one way to
+	 * take money out of the books, the full reversal, and this uses exactly that: the receipt is
+	 * reversed (its invoices are open again, its entries are mirrored), and whatever the source
+	 * still holds is booked as a new receipt, which goes back onto the invoice it was meant for.
+	 * Returns the new receipt, or null when nothing is left.
+	 *
+	 * <p>Every invoice involved is locked first, in id order, like everywhere else.
+	 */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public UUID replace(UUID receiptId, String reason, Deposit remainder) {
+		UUID tenantId = TenantContext.required().tenantId();
+		Set<UUID> invoiceIds = new java.util.TreeSet<>(jdbc.queryForList(
+				"SELECT DISTINCT invoice_id FROM receipt_applications WHERE tenant_id = ? AND receipt_id = ?", UUID.class,
+				tenantId, receiptId));
+		if (remainder != null && remainder.invoiceId() != null) {
+			invoiceIds.add(remainder.invoiceId());
+		}
+		invoices.lockAll(tenantId, invoiceIds);
+		takeBack(receiptId, reason);
+		return remainder == null ? null : book(remainder);
+	}
+
+	private UUID takeBack(UUID receiptId, String reason) {
 		TenantContext.Scope scope = TenantContext.required();
 		UUID tenantId = scope.tenantId();
 		LocalDate today = Ledger.today();
@@ -344,10 +414,11 @@ public class ReceiptService {
 
 	private static final String RECEIPT_SQL = """
 			SELECT r.id, r.receipt_no, r.customer_id, c.code AS customer_code, c.name AS customer_name, r.receipt_date,
-			       r.value_date, r.amount, r.applied_amount, r.status, r.payer_name, r.memo, b.account_no, r.reversal_reason,
-			       r.reversed_at, r.version, r.created_at
+			       r.value_date, r.amount, r.applied_amount, r.status, r.payer_name, r.memo, b.account_no, r.payment_attempt_id,
+			       p.gateway, r.reversal_reason, r.reversed_at, r.version, r.created_at
 			FROM receipts r
-			JOIN bank_accounts b ON b.tenant_id = r.tenant_id AND b.id = r.bank_account_id
+			LEFT JOIN bank_accounts b ON b.tenant_id = r.tenant_id AND b.id = r.bank_account_id
+			LEFT JOIN payment_attempts p ON p.tenant_id = r.tenant_id AND p.id = r.payment_attempt_id
 			LEFT JOIN customers c ON c.tenant_id = r.tenant_id AND c.id = r.customer_id
 			WHERE r.tenant_id = ?""";
 
@@ -397,7 +468,8 @@ public class ReceiptService {
 		return new Receipt(rs.getObject("id", UUID.class), rs.getString("receipt_no"), rs.getObject("customer_id", UUID.class),
 				rs.getString("customer_code"), rs.getString("customer_name"), rs.getObject("receipt_date", LocalDate.class),
 				rs.getObject("value_date", LocalDate.class), amount, applied, reversed ? 0 : amount - applied, rs.getString("status"),
-				rs.getString("payer_name"), rs.getString("memo"), rs.getString("account_no"), rs.getString("reversal_reason"),
+				rs.getString("payer_name"), rs.getString("memo"), rs.getString("gateway") == null ? "BANK" : rs.getString("gateway"),
+				rs.getString("account_no"), rs.getObject("payment_attempt_id", UUID.class), rs.getString("reversal_reason"),
 				reversed ? rs.getTimestamp("reversed_at").toInstant() : null, rs.getInt("version"),
 				rs.getTimestamp("created_at").toInstant(), List.of());
 	}

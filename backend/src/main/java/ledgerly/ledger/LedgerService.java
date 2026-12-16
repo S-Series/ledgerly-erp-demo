@@ -194,7 +194,7 @@ public class LedgerService {
 	// --- Reconciliation -----------------------------------------------------------------------
 
 	/**
-	 * Compares three ledger accounts with the documents that must explain them to the last unit,
+	 * Compares four ledger accounts with the documents that must explain them to the last unit,
 	 * and lists the bank notifications that need a person. A difference here means a bug: there is
 	 * no legitimate way for these figures to drift apart.
 	 */
@@ -208,12 +208,23 @@ public class LedgerService {
 				       (SELECT coalesce(sum(amount - applied_amount), 0)::bigint FROM receipts
 				        WHERE tenant_id = ? AND reversed_at IS NULL) AS unapplied,
 				       (SELECT coalesce(sum(debit - credit), 0)::bigint FROM journal_lines WHERE tenant_id = ? AND account_code = ?) AS cash,
-				       (SELECT coalesce(sum(amount), 0)::bigint FROM receipts WHERE tenant_id = ? AND reversed_at IS NULL) AS received""",
-				tenantId, Ledger.RECEIVABLE, tenantId, tenantId, Ledger.ADVANCES, tenantId, tenantId, Ledger.CASH, tenantId);
+				       (SELECT coalesce(sum(amount), 0)::bigint FROM receipts
+				        WHERE tenant_id = ? AND reversed_at IS NULL AND payment_attempt_id IS NULL) AS received,
+				       (SELECT coalesce(sum(debit - credit), 0)::bigint FROM journal_lines WHERE tenant_id = ? AND account_code = ?) AS clearing,
+				       (SELECT coalesce(sum(amount), 0)::bigint FROM receipts
+				        WHERE tenant_id = ? AND reversed_at IS NULL AND payment_attempt_id IS NOT NULL) AS gateway_received,
+				       (SELECT coalesce(sum(amount - canceled_amount), 0)::bigint FROM payment_attempts
+				        WHERE tenant_id = ? AND status IN ('DONE', 'PARTIAL_CANCELED', 'CANCELED')) AS gateway_held""",
+				tenantId, Ledger.RECEIVABLE, tenantId, tenantId, Ledger.ADVANCES, tenantId, tenantId, Ledger.CASH, tenantId,
+				tenantId, Ledger.GATEWAY_CLEARING, tenantId, tenantId);
 		List<Check> checks = List.of(
 				check("Receivables against open invoice balances", Ledger.RECEIVABLE, f.get("ar"), f.get("open_invoices")),
 				check("Customer advances against unapplied receipts", Ledger.ADVANCES, f.get("advances"), f.get("unapplied")),
-				check("Bank account against receipts not reversed", Ledger.CASH, f.get("cash"), f.get("received")));
+				check("Bank account against bank receipts not reversed", Ledger.CASH, f.get("cash"), f.get("received")),
+				check("Gateway clearing against gateway receipts not reversed", Ledger.GATEWAY_CLEARING, f.get("clearing"),
+						f.get("gateway_received")),
+				check("Gateway receipts against what the payment attempts say the gateway holds", Ledger.GATEWAY_CLEARING,
+						f.get("gateway_received"), f.get("gateway_held")));
 		List<EventProblem> events = jdbc.query("""
 				SELECT id, source, event_id, status, attempts, last_error, conflict_at IS NOT NULL AS conflicting, received_at
 				FROM bank_events

@@ -1,18 +1,17 @@
 package ledgerly.bank;
 
 import jakarta.annotation.PreDestroy;
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
-import ledgerly.billing.ReceiptService;
-import ledgerly.billing.ReceiptService.Deposit;
+import ledgerly.bank.InboxHandler.UnusableEvent;
 import ledgerly.platform.ApiException;
 import ledgerly.platform.SystemActor;
 import ledgerly.platform.TenantContext;
@@ -23,21 +22,19 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Books the bank notifications waiting in the inbox.
+ * Books the notifications waiting in the inbox. What a notification means is up to the
+ * {@link InboxHandler} of its source; everything else here is the same for every source.
  *
  * <p><b>Claiming.</b> A worker takes events with {@code FOR UPDATE SKIP LOCKED}, so several
  * workers never wait for each other and never take the same event, and marks them PROCESSING with
  * a lease. A worker that dies simply stops renewing nothing: when the lease runs out the event is
  * handed to the next worker.
  *
- * <p><b>Exactly once.</b> One transaction, under the scope of the tenant that owns the account
+ * <p><b>Exactly once.</b> One transaction, under the scope of the tenant the event belongs to
  * and as the system actor, first marks the event PROCESSED on the condition that this worker
- * still holds the lease, and then books the receipt. Both commit together or not at all. A worker
+ * still holds the lease, and then lets the handler book. Both commit together or not at all. A worker
  * whose lease was taken over fails that condition and books nothing. Behind that stands a unique
  * key on the receipt's event id.
  *
@@ -50,22 +47,13 @@ import tools.jackson.databind.json.JsonMapper;
 public class BankEventWorker {
 	private static final Logger log = LoggerFactory.getLogger(BankEventWorker.class);
 	private static final int BATCH = 20;
-	private static final long MAX_AMOUNT = 10_000_000_000_000L;
 
-	private record Claimed(long id, UUID tenantId, String payload, int attempts) {}
-
-	/** The notification can never be booked as it is. */
-	private static final class Unusable extends RuntimeException {
-		Unusable(String message) {
-			super(message);
-		}
-	}
+	private record Claimed(long id, UUID tenantId, String source, String payload, int attempts) {}
 
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
-	private final ReceiptService receipts;
+	private final Map<String, InboxHandler> handlers;
 	private final BankSettings settings;
-	private final JsonMapper json;
 	private final String owner = "worker-" + UUID.randomUUID();
 	private final ExecutorService wakeups = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(runnable, "bank-event-wakeup");
@@ -74,13 +62,11 @@ public class BankEventWorker {
 	});
 	private final List<Consumer<String>> faults = new CopyOnWriteArrayList<>();
 
-	BankEventWorker(JdbcTemplate jdbc, TransactionTemplate transactions, ReceiptService receipts, BankSettings settings,
-			JsonMapper json) {
+	BankEventWorker(JdbcTemplate jdbc, TransactionTemplate transactions, List<InboxHandler> handlers, BankSettings settings) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
-		this.receipts = receipts;
+		this.handlers = handlers.stream().collect(Collectors.toMap(InboxHandler::source, Function.identity()));
 		this.settings = settings;
-		this.json = json;
 	}
 
 	/**
@@ -128,8 +114,8 @@ public class BankEventWorker {
 
 	/** Claims one batch and processes it. Returns how many events were claimed. */
 	public int runOnce() {
-		List<Claimed> claimed = jdbc.query("SELECT id, tenant_id, payload, attempts FROM bank_events_claim(?, ?, ?, ?)",
-				(rs, i) -> new Claimed(rs.getLong("id"), rs.getObject("tenant_id", UUID.class), rs.getString("payload"),
+		List<Claimed> claimed = jdbc.query("SELECT id, tenant_id, source, payload, attempts FROM bank_events_claim(?, ?, ?, ?)",
+				(rs, i) -> new Claimed(rs.getLong("id"), rs.getObject("tenant_id", UUID.class), rs.getString("source"), rs.getString("payload"),
 						rs.getInt("attempts")),
 				owner, settings.leaseSeconds(), settings.maxAttempts(), BATCH);
 		claimed.forEach(this::process);
@@ -140,19 +126,23 @@ public class BankEventWorker {
 		TenantContext.Scope previous = TenantContext.current();
 		String previousRequestId = MDC.get("requestId");
 		try {
-			// Everything from here runs as the tenant that owns the account, and as nobody in particular.
+			// Everything from here runs as the tenant the event belongs to, and as nobody in particular.
 			TenantContext.set(event.tenantId(), SystemActor.ID);
 			MDC.put("requestId", "bank-event-" + event.id());
+			InboxHandler handler = handlers.get(event.source());
+			if (handler == null) {
+				throw new UnusableEvent("UNKNOWN_SOURCE: " + event.source());
+			}
+			Runnable booking = handler.prepare(event.id(), event.tenantId(), event.payload());
 			transactions.executeWithoutResult(status -> {
 				if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT bank_event_finish(?, ?)", Boolean.class, event.id(), owner))) {
 					log.info("Bank event {} is no longer ours; leaving it", event.id());
 					return;
 				}
-				Deposit deposit = parse(event);
 				faults.forEach(fault -> fault.accept(event.payload()));
-				receipts.book(deposit);
+				booking.run();
 			});
-		} catch (Unusable e) {
+		} catch (UnusableEvent e) {
 			release(event, "QUARANTINED", e.getMessage(), 0);
 		} catch (RuntimeException e) {
 			boolean last = event.attempts() >= settings.maxAttempts();
@@ -181,41 +171,6 @@ public class BankEventWorker {
 			// The lease will run out and the event will be claimed again.
 			log.warn("Could not release bank event {}", event.id(), e);
 		}
-	}
-
-	/** Reads the mock bank's notification format into the source-independent {@link Deposit}. */
-	private Deposit parse(Claimed event) {
-		JsonNode node;
-		try {
-			node = json.readTree(event.payload());
-		} catch (JacksonException e) {
-			throw new Unusable("INVALID_PAYLOAD: not JSON");
-		}
-		JsonNode amount = node.path("amount");
-		if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() <= 0 || amount.asLong() > MAX_AMOUNT) {
-			throw new Unusable("INVALID_PAYLOAD: amount must be a positive whole number");
-		}
-		LocalDate valueDate;
-		try {
-			valueDate = LocalDate.parse(node.path("valueDate").asString(""));
-		} catch (DateTimeParseException e) {
-			throw new Unusable("INVALID_PAYLOAD: valueDate must be a date");
-		}
-		Map<String, Object> account = jdbc.queryForList("""
-				SELECT b.id, t.currency FROM bank_accounts b JOIN tenants t ON t.id = b.tenant_id
-				WHERE b.tenant_id = ? AND b.account_no = ?""", event.tenantId(), node.path("accountNo").asString("")).stream()
-				.findFirst().orElseThrow(() -> new Unusable("UNKNOWN_ACCOUNT"));
-		String currency = node.path("currency").asString("");
-		if (!currency.equals(String.valueOf(account.get("currency")).strip())) {
-			throw new Unusable("CURRENCY_MISMATCH: " + currency);
-		}
-		return new Deposit(BankWebhookController.SOURCE, node.path("eventId").asString(""), event.id(), (UUID) account.get("id"),
-				amount.asLong(), valueDate, text(node, "payerName", 100), text(node, "memo", 200));
-	}
-
-	private static String text(JsonNode node, String field, int max) {
-		String value = node.path(field).isString() ? node.path(field).asString().strip() : "";
-		return value.isEmpty() ? null : value.length() > max ? value.substring(0, max) : value;
 	}
 
 	private static String describe(RuntimeException e) {

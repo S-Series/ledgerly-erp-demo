@@ -6,6 +6,7 @@ SELECT t.id, a.code, a.name, a.type, a.normal_side
 FROM tenants t
 CROSS JOIN (VALUES
     ('1100', '보통예금', 'ASSET', 'DEBIT'),
+    ('1150', 'PG 미수금(정산 대기)', 'ASSET', 'DEBIT'),
     ('1200', '외상매출금', 'ASSET', 'DEBIT'),
     ('2100', '부가세예수금', 'LIABILITY', 'CREDIT'),
     ('2200', '선수금(미적용 입금)', 'LIABILITY', 'CREDIT'),
