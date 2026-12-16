@@ -269,7 +269,8 @@ final class MockSimulation {
 	void run() {
 		masterData();
 		schedule(start, () -> replenish(start, true));
-		long span = Duration.between(start, end).toSeconds();
+		// Four days short of the end, so that moving an order into working hours never pushes it past the end.
+		long span = Duration.between(start, end).toSeconds() - 4 * 86_400L;
 		List<Instant> created = new ArrayList<>();
 		for (int i = 0; i < options.orders(); i++) {
 			// Slightly more orders towards the present, as a growing business would have.
