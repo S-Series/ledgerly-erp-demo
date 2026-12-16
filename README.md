@@ -171,6 +171,8 @@ cd backend
 
 테스트는 품목과 창고를 임의 코드로 새로 만들어 쓰므로 같은 DB에서 반복 실행할 수 있다. 대신 테스트용 행이 DB에 남는다.
 
+테스트는 동시에 실행된다(`src/test/resources/junit-platform.properties`). 대부분의 시간이 DB 응답을 기다리는 데 쓰이기 때문이다. 같은 행을 바꾸는 테스트끼리는 `@ResourceLock`으로 차례를 지키고, 재고 테스트는 다른 테넌트(NURI)에서 돈다.
+
 데모 데이터로 테넌트마다 창고 3곳, 거래처 10곳, 품목 20개가 들어간다. 재고는 넣지 않는다. 재고 화면에서 입고를 등록해야 생긴다.
 
 `db/bootstrap.sql`의 역할 비밀번호는 로컬과 CI 전용 값이다. 배포 환경에서는 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD` 환경변수로 바꾼다.

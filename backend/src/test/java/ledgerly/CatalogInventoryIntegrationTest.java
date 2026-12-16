@@ -41,12 +41,19 @@ import tools.jackson.databind.json.JsonMapper;
  * database does when requests race, so the races are run for real: many threads, one row.
  *
  * <p>Shares the Spring context of {@link PlatformIntegrationTest}. Each test creates the items and
- * warehouses it needs under random codes, so the suite can be run again on the same database.
+ * warehouses it needs under random codes, so the suite can be run again on the same database and
+ * the tests can run at the same time (see junit-platform.properties): no test looks at a row that
+ * another one writes.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class CatalogInventoryIntegrationTest {
 	static final UUID MOA = UUID.fromString("11111111-1111-4111-8111-111111111111");
 	static final UUID NURI = UUID.fromString("22222222-2222-4222-8222-222222222222");
+	/** The tenant these tests write to. PlatformIntegrationTest changes MOA, so the two classes can run side by side. */
+	static final UUID HOME = NURI;
+	static final UUID OTHER = MOA;
+	static final String ADMIN = "admin@nuri.example";
+	static final String OTHER_ADMIN = "admin@moa.example";
 	static final String PASSWORD = "demo1234";
 	static final int RACERS = 20;
 	/** One login per account for the whole class; sessions live in the database. */
@@ -118,8 +125,18 @@ class CatalogInventoryIntegrationTest {
 		}
 	}
 
-	<T> T asMoaAdmin(Supplier<T> work) {
-		return scoped(MOA, userId("admin@moa.example"), work);
+	<T> T asAdmin(Supplier<T> work) {
+		return scoped(HOME, userId(ADMIN), work);
+	}
+
+	/** The newest audit entry about one target; other tests write to the same log at the same time. */
+	JsonNode latestAudit(String cookie, String targetId) throws Exception {
+		for (JsonNode entry : call("GET", "/api/audit?limit=200", cookie, null).body()) {
+			if (entry.get("targetId").asString().equals(targetId)) {
+				return entry;
+			}
+		}
+		throw new AssertionError("no audit entry for " + targetId);
 	}
 
 	static String unique(String prefix) {
@@ -139,9 +156,9 @@ class CatalogInventoryIntegrationTest {
 		return UUID.fromString(reply.body().get("id").asString());
 	}
 
-	/** A fresh item in a fresh warehouse of the MOA tenant, with no stock yet. */
+	/** A fresh item in a fresh warehouse of the home tenant, with no stock yet. */
 	Stock newStock() throws Exception {
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		return new Stock(createItem(admin, unique("TI")), createWarehouse(admin));
 	}
 
@@ -163,14 +180,14 @@ class CatalogInventoryIntegrationTest {
 
 	/** The balance row as the tenant sees it; (0, 0) if no stock has ever moved. */
 	Figures balance(Stock stock) {
-		return asMoaAdmin(() -> jdbc.query("SELECT on_hand, reserved FROM stock_balances WHERE item_id = ? AND warehouse_id = ?",
+		return asAdmin(() -> jdbc.query("SELECT on_hand, reserved FROM stock_balances WHERE item_id = ? AND warehouse_id = ?",
 				(rs, i) -> new Figures(rs.getLong(1), rs.getLong(2)), stock.itemId(), stock.warehouseId())
 				.stream().findFirst().orElse(new Figures(0, 0)));
 	}
 
 	/** What the ledger alone says the balance should be. */
 	Figures ledger(Stock stock) {
-		return asMoaAdmin(() -> jdbc.queryForObject("""
+		return asAdmin(() -> jdbc.queryForObject("""
 				SELECT coalesce(sum(quantity) FILTER (WHERE type IN ('RECEIPT', 'ADJUSTMENT')), 0)::bigint,
 				       coalesce(sum(CASE type WHEN 'RESERVE' THEN quantity WHEN 'RELEASE' THEN -quantity ELSE 0 END), 0)::bigint
 				FROM stock_movements WHERE item_id = ? AND warehouse_id = ?""",
@@ -178,7 +195,7 @@ class CatalogInventoryIntegrationTest {
 	}
 
 	int movements(Stock stock, String type) {
-		return asMoaAdmin(() -> jdbc.queryForObject(
+		return asAdmin(() -> jdbc.queryForObject(
 				"SELECT count(*) FROM stock_movements WHERE item_id = ? AND warehouse_id = ? AND (?::text IS NULL OR type = ?)",
 				Integer.class, stock.itemId(), stock.warehouseId(), type, type));
 	}
@@ -213,11 +230,11 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void whenManyReserveTheLastUnitExactlyOneWins() throws Exception {
 		Stock stock = newStock();
-		UUID admin = userId("admin@moa.example");
-		assertThat(receipt(login("admin@moa.example"), stock, 1, UUID.randomUUID()).status()).isEqualTo(201);
+		UUID admin = userId(ADMIN);
+		assertThat(receipt(login(ADMIN), stock, 1, UUID.randomUUID()).status()).isEqualTo(201);
 
 		List<String> outcomes = race(RACERS, n -> {
-			TenantContext.set(MOA, admin);
+			TenantContext.set(HOME, admin);
 			try {
 				inventory.reserve(stock.itemId(), stock.warehouseId(), 1, "TEST", "racer-" + n, UUID.randomUUID());
 				return "RESERVED";
@@ -238,7 +255,7 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void concurrentReceiptsWithTheSameKeyMoveStockOnce() throws Exception {
 		Stock stock = newStock();
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		UUID key = UUID.randomUUID();
 
 		List<Reply> replies = race(RACERS, n -> {
@@ -259,7 +276,7 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void concurrentReceiptsWithDifferentKeysAreAllCounted() throws Exception {
 		Stock stock = newStock();
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 
 		List<Reply> replies = race(RACERS, n -> {
 			try {
@@ -283,19 +300,19 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void theLedgerExplainsTheBalanceAfterEveryKindOfMovement() throws Exception {
 		Stock stock = newStock();
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		assertThat(receipt(admin, stock, 10, UUID.randomUUID()).status()).isEqualTo(201);
 		assertThat(adjustment(admin, stock, -3, UUID.randomUUID()).status()).isEqualTo(201);
-		asMoaAdmin(() -> inventory.reserve(stock.itemId(), stock.warehouseId(), 4, "TEST", "order-1", UUID.randomUUID()));
+		asAdmin(() -> inventory.reserve(stock.itemId(), stock.warehouseId(), 4, "TEST", "order-1", UUID.randomUUID()));
 		InventoryService.Result released =
-				asMoaAdmin(() -> inventory.release(stock.itemId(), stock.warehouseId(), 1, "TEST", "order-1", UUID.randomUUID()));
+				asAdmin(() -> inventory.release(stock.itemId(), stock.warehouseId(), 1, "TEST", "order-1", UUID.randomUUID()));
 
 		assertThat(balance(stock)).isEqualTo(new Figures(7, 3));
 		assertThat(ledger(stock)).isEqualTo(balance(stock));
 		assertThat(released.movement().onHandAfter()).isEqualTo(7);
 		assertThat(released.movement().reservedAfter()).isEqualTo(3);
 
-		assertThatThrownBy(() -> asMoaAdmin(() ->
+		assertThatThrownBy(() -> asAdmin(() ->
 				inventory.release(stock.itemId(), stock.warehouseId(), 4, "TEST", "order-1", UUID.randomUUID())))
 				.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("INSUFFICIENT_RESERVATION"));
 		assertThat(balance(stock)).isEqualTo(new Figures(7, 3));
@@ -339,14 +356,14 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void stockNeverGoesBelowZeroOrBelowWhatIsReserved() throws Exception {
 		Stock stock = newStock();
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		assertThat(receipt(admin, stock, 5, UUID.randomUUID()).status()).isEqualTo(201);
 
 		Reply belowZero = adjustment(admin, stock, -6, UUID.randomUUID());
 		assertThat(belowZero.status()).isEqualTo(409);
 		assertThat(belowZero.code()).isEqualTo("INSUFFICIENT_STOCK");
 
-		asMoaAdmin(() -> inventory.reserve(stock.itemId(), stock.warehouseId(), 3, "TEST", "order-2", UUID.randomUUID()));
+		asAdmin(() -> inventory.reserve(stock.itemId(), stock.warehouseId(), 3, "TEST", "order-2", UUID.randomUUID()));
 		Reply belowReserved = adjustment(admin, stock, -3, UUID.randomUUID()); // 5 - 3 = 2 on hand, but 3 are promised
 		assertThat(belowReserved.status()).isEqualTo(409);
 		assertThat(belowReserved.code()).isEqualTo("INSUFFICIENT_STOCK");
@@ -362,7 +379,7 @@ class CatalogInventoryIntegrationTest {
 		// A refusal on a pair that never had stock leaves no balance row behind either.
 		Stock empty = newStock();
 		assertThat(adjustment(admin, empty, -1, UUID.randomUUID()).status()).isEqualTo(409);
-		assertThat(asMoaAdmin(() -> jdbc.queryForObject(
+		assertThat(asAdmin(() -> jdbc.queryForObject(
 				"SELECT count(*) FROM stock_balances WHERE item_id = ?", Integer.class, empty.itemId()))).isZero();
 	}
 
@@ -371,7 +388,7 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void anIdempotencyKeyBelongsToOneRequest() throws Exception {
 		Stock stock = newStock();
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		UUID key = UUID.randomUUID();
 		Reply first = receipt(admin, stock, 5, key);
 		assertThat(first.status()).isEqualTo(201);
@@ -419,59 +436,59 @@ class CatalogInventoryIntegrationTest {
 
 	@Test
 	void stockAndCatalogCannotCrossTenants() throws Exception {
-		Stock moa = newStock();
-		String moaAdmin = login("admin@moa.example");
-		assertThat(receipt(moaAdmin, moa, 9, UUID.randomUUID()).status()).isEqualTo(201);
+		Stock home = newStock();
+		String homeAdmin = login(ADMIN);
+		assertThat(receipt(homeAdmin, home, 9, UUID.randomUUID()).status()).isEqualTo(201);
 
-		String nuriAdmin = login("admin@nuri.example");
-		UUID nuriAdminId = userId("admin@nuri.example");
-		Stock nuri = scoped(NURI, nuriAdminId, () -> new Stock(
+		String otherAdmin = login(OTHER_ADMIN);
+		UUID otherAdminId = userId(OTHER_ADMIN);
+		Stock other = scoped(OTHER, otherAdminId, () -> new Stock(
 				jdbc.queryForObject("SELECT id FROM items WHERE sku = 'BEV-001'", UUID.class),
 				jdbc.queryForObject("SELECT id FROM warehouses WHERE code = 'WH-MAIN'", UUID.class)));
 
 		// The other tenant's rows are simply not there.
-		assertThat(call("GET", "/api/items/" + moa.itemId(), nuriAdmin, null).status()).isEqualTo(404);
-		assertThat(call("GET", "/api/warehouses/" + moa.warehouseId(), nuriAdmin, null).status()).isEqualTo(404);
-		assertThat(call("GET", "/api/inventory/balances?itemId=" + moa.itemId(), nuriAdmin, null).body().get("items")).isEmpty();
-		assertThat(call("GET", "/api/inventory/movements?itemId=" + moa.itemId(), nuriAdmin, null).body().get("items")).isEmpty();
+		assertThat(call("GET", "/api/items/" + home.itemId(), otherAdmin, null).status()).isEqualTo(404);
+		assertThat(call("GET", "/api/warehouses/" + home.warehouseId(), otherAdmin, null).status()).isEqualTo(404);
+		assertThat(call("GET", "/api/inventory/balances?itemId=" + home.itemId(), otherAdmin, null).body().get("items")).isEmpty();
+		assertThat(call("GET", "/api/inventory/movements?itemId=" + home.itemId(), otherAdmin, null).body().get("items")).isEmpty();
 
-		Reply foreignItem = receipt(nuriAdmin, moa, 1, UUID.randomUUID());
+		Reply foreignItem = receipt(otherAdmin, home, 1, UUID.randomUUID());
 		assertThat(foreignItem.status()).isEqualTo(404);
 		assertThat(foreignItem.code()).isEqualTo("ITEM_NOT_FOUND");
-		Reply foreignWarehouse = receipt(nuriAdmin, new Stock(nuri.itemId(), moa.warehouseId()), 1, UUID.randomUUID());
+		Reply foreignWarehouse = receipt(otherAdmin, new Stock(other.itemId(), home.warehouseId()), 1, UUID.randomUUID());
 		assertThat(foreignWarehouse.status()).isEqualTo(404);
 		assertThat(foreignWarehouse.code()).isEqualTo("WAREHOUSE_NOT_FOUND");
-		assertThat(balance(moa)).isEqualTo(new Figures(9, 0));
+		assertThat(balance(home)).isEqualTo(new Figures(9, 0));
 
 		// Even SQL written by hand inside tenant A cannot attach a movement to tenant B's item ...
 		String insert = """
 				INSERT INTO stock_movements (tenant_id, item_id, warehouse_id, type, quantity, on_hand_after, reserved_after,
 				    idempotency_key, request_hash, actor_user_id)
 				VALUES (?, ?, ?, 'RECEIPT', 1, 1, 0, gen_random_uuid(), 'forged', ?)""";
-		UUID moaAdminId = userId("admin@moa.example");
-		assertThatThrownBy(() -> asMoaAdmin(() -> jdbc.update(insert, MOA, nuri.itemId(), moa.warehouseId(), moaAdminId)))
+		UUID homeAdminId = userId(ADMIN);
+		assertThatThrownBy(() -> asAdmin(() -> jdbc.update(insert, HOME, other.itemId(), home.warehouseId(), homeAdminId)))
 				.isInstanceOf(DataAccessException.class).rootCause().hasMessageContaining("foreign key");
-		assertThatThrownBy(() -> asMoaAdmin(() -> jdbc.update(
-				"INSERT INTO stock_balances (tenant_id, item_id, warehouse_id) VALUES (?, ?, ?)", MOA, nuri.itemId(), moa.warehouseId())))
+		assertThatThrownBy(() -> asAdmin(() -> jdbc.update(
+				"INSERT INTO stock_balances (tenant_id, item_id, warehouse_id) VALUES (?, ?, ?)", HOME, other.itemId(), home.warehouseId())))
 				.isInstanceOf(DataAccessException.class).rootCause().hasMessageContaining("foreign key");
 		// ... nor write a row under tenant B's id.
-		assertThatThrownBy(() -> asMoaAdmin(() -> jdbc.update(insert, NURI, nuri.itemId(), nuri.warehouseId(), moaAdminId)))
+		assertThatThrownBy(() -> asAdmin(() -> jdbc.update(insert, OTHER, other.itemId(), other.warehouseId(), homeAdminId)))
 				.isInstanceOf(DataAccessException.class).rootCause().hasMessageContaining("row-level security");
-		int renamed = asMoaAdmin(() -> jdbc.update("UPDATE items SET name = 'hijacked' WHERE id = ?", nuri.itemId()));
+		int renamed = asAdmin(() -> jdbc.update("UPDATE items SET name = 'hijacked' WHERE id = ?", other.itemId()));
 		assertThat(renamed).isZero();
 	}
 
 	@Test
 	void theStockLedgerCannotBeRewrittenByTheApplication() throws Exception {
 		Stock stock = newStock();
-		assertThat(receipt(login("admin@moa.example"), stock, 2, UUID.randomUUID()).status()).isEqualTo(201);
+		assertThat(receipt(login(ADMIN), stock, 2, UUID.randomUUID()).status()).isEqualTo(201);
 		for (String statement : List.of(
 				"UPDATE stock_movements SET quantity = 99",
 				"DELETE FROM stock_movements",
 				"DELETE FROM stock_balances",
 				"DELETE FROM items",
 				"UPDATE items SET sku = 'RENAMED'")) {
-			assertThatThrownBy(() -> asMoaAdmin(() -> jdbc.update(statement))).as(statement)
+			assertThatThrownBy(() -> asAdmin(() -> jdbc.update(statement))).as(statement)
 					.isInstanceOf(DataAccessException.class).rootCause().hasMessageContaining("permission denied");
 		}
 		assertThat(balance(stock)).isEqualTo(new Figures(2, 0));
@@ -482,9 +499,9 @@ class CatalogInventoryIntegrationTest {
 	@Test
 	void rolesDecideWhoMayChangeCatalogAndStock() throws Exception {
 		Stock stock = newStock();
-		String sales = login("sales@moa.example");
-		String warehouse = login("warehouse@moa.example");
-		String accounting = login("accounting@moa.example");
+		String sales = login("sales@nuri.example");
+		String warehouse = login("warehouse@nuri.example");
+		String accounting = login("accounting@nuri.example");
 		String customer = "{\"code\":\"" + unique("TC") + "\",\"name\":\"Role test\",\"creditLimit\":1000}";
 
 		// Sales manages master data but may not touch stock.
@@ -512,12 +529,12 @@ class CatalogInventoryIntegrationTest {
 
 	@Test
 	void catalogChangesAreAuditedAndUseOptimisticVersions() throws Exception {
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		String code = unique("TC");
 		Reply created = call("POST", "/api/customers", admin, "{\"code\":\"" + code + "\",\"name\":\"Audit test\",\"creditLimit\":1000}");
 		assertThat(created.status()).isEqualTo(201);
 		String id = created.body().get("id").asString();
-		JsonNode creation = call("GET", "/api/audit?limit=1", admin, null).body().get(0);
+		JsonNode creation = latestAudit(admin, id);
 		assertThat(creation.get("action").asString()).isEqualTo("CUSTOMER_CREATED");
 		assertThat(creation.get("targetId").asString()).isEqualTo(id);
 		assertThat(creation.get("beforeState").isNull()).isTrue();
@@ -532,8 +549,9 @@ class CatalogInventoryIntegrationTest {
 		assertThat(saved.status()).isEqualTo(200);
 		assertThat(saved.body().get("version").asInt()).isEqualTo(1);
 		String requestId = saved.raw().headers().firstValue("X-Request-Id").orElseThrow();
-		JsonNode change = call("GET", "/api/audit?limit=1", admin, null).body().get(0);
+		JsonNode change = latestAudit(admin, id);
 		assertThat(change.get("action").asString()).isEqualTo("CUSTOMER_UPDATED");
+		assertThat(change.get("targetId").asString()).isEqualTo(id);
 		assertThat(change.get("beforeState").asString()).contains("1000").contains("ACTIVE");
 		assertThat(change.get("afterState").asString()).contains("2500").contains("INACTIVE");
 		assertThat(change.get("requestId").asString()).isEqualTo(requestId);
@@ -547,7 +565,7 @@ class CatalogInventoryIntegrationTest {
 		// The same rule on items.
 		String sku = unique("TI");
 		String itemId = createItem(admin, sku).toString();
-		assertThat(call("GET", "/api/audit?limit=1", admin, null).body().get(0).get("action").asString()).isEqualTo("ITEM_CREATED");
+		assertThat(latestAudit(admin, itemId).get("action").asString()).isEqualTo("ITEM_CREATED");
 		String itemUpdate = "{\"name\":\"Test item\",\"unit\":\"BOX\",\"unitPrice\":%d,\"status\":\"ACTIVE\",\"version\":%d}";
 		assertThat(call("PUT", "/api/items/" + itemId, admin, itemUpdate.formatted(1500, 0)).status()).isEqualTo(200);
 		Reply staleItem = call("PUT", "/api/items/" + itemId, admin, itemUpdate.formatted(1, 0));
@@ -564,7 +582,7 @@ class CatalogInventoryIntegrationTest {
 
 	@Test
 	void listsArePagedByKeysetAndSearchTreatsWildcardsAsText() throws Exception {
-		String admin = login("admin@moa.example");
+		String admin = login(ADMIN);
 		String prefix = unique("TP");
 		for (int i = 1; i <= 3; i++) {
 			createItem(admin, prefix + "-" + i);
@@ -595,6 +613,6 @@ class CatalogInventoryIntegrationTest {
 		assertThat(call("GET", "/api/items?limit=200", nuriAdmin, null).body().get("items").size()).isGreaterThanOrEqualTo(20);
 		// Both tenants may use the same SKU; uniqueness is per tenant.
 		assertThat(call("GET", "/api/items?q=BEV-001", nuriAdmin, null).body().get("items")).hasSize(1);
-		assertThat(call("GET", "/api/items?q=BEV-001", login("admin@moa.example"), null).body().get("items")).hasSize(1);
+		assertThat(call("GET", "/api/items?q=BEV-001", login(OTHER_ADMIN), null).body().get("items")).hasSize(1);
 	}
 }

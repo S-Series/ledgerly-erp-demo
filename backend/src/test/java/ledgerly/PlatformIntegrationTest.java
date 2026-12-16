@@ -12,6 +12,7 @@ import java.util.UUID;
 import ledgerly.platform.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,12 +25,17 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Runs the real application against a real PostgreSQL (see db/bootstrap.sql). Isolation, roles
  * and audit are database behaviour, so they are verified against the database, not mocks.
+ *
+ * <p>Tests run at the same time (see junit-platform.properties). The few that change the MOA
+ * tenant's roles or settings, or read its newest audit entry, hold {@link #MOA_STATE} so that
+ * they still run one after another.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PlatformIntegrationTest {
 	static final UUID MOA = UUID.fromString("11111111-1111-4111-8111-111111111111");
 	static final UUID NURI = UUID.fromString("22222222-2222-4222-8222-222222222222");
 	static final String PASSWORD = "demo1234";
+	static final String MOA_STATE = "moa-roles-settings-audit";
 
 	@Value("${local.server.port}") int port;
 	@Autowired JdbcTemplate jdbc;
@@ -186,6 +192,7 @@ class PlatformIntegrationTest {
 	// --- Roles and audit ----------------------------------------------------------------------
 
 	@Test
+	@ResourceLock(MOA_STATE)
 	void rolesLimitWhatAUserMayDo() throws Exception {
 		String sales = login("sales@moa.example");
 		assertThat(call("GET", "/api/members", sales, null).status()).isEqualTo(403);
@@ -198,6 +205,7 @@ class PlatformIntegrationTest {
 	}
 
 	@Test
+	@ResourceLock(MOA_STATE)
 	void aRoleChangeIsAuditedAndAppliesToSessionsAlreadyOpen() throws Exception {
 		String admin = login("admin@moa.example");
 		String accounting = login("accounting@moa.example");
@@ -235,6 +243,7 @@ class PlatformIntegrationTest {
 	}
 
 	@Test
+	@ResourceLock(MOA_STATE)
 	void settingsUseOptimisticVersionsAndEveryChangeIsAudited() throws Exception {
 		String admin = login("admin@moa.example");
 		JsonNode before = call("GET", "/api/tenant", admin, null).body();

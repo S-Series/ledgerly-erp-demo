@@ -1,0 +1,7 @@
+# Test-only overrides, loaded on top of the main application.yml.
+spring:
+  datasource:
+    hikari:
+      # Tests run in parallel and the stock races start 20 requests at once. Kept below the 30
+      # rounds of the pooled-connection test, which relies on connections being reused.
+      maximum-pool-size: 20
