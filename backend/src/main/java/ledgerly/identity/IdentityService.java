@@ -69,7 +69,7 @@ public class IdentityService {
 	/** Re-reads the membership so a removed or re-assigned role takes effect on the next request. */
 	public Optional<CurrentUser> resolve(UUID userId, UUID tenantId) {
 		TenantContext.Scope previous = TenantContext.current();
-		TenantContext.set(tenantId, userId);
+		TenantContext.clear(); // the lookup binds (tenantId, userId) itself, together with its query
 		try {
 			return transactions.execute(status -> repository.findCurrentUser(userId, tenantId));
 		} finally {

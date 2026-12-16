@@ -1,8 +1,12 @@
 package ledgerly.identity;
 
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import ledgerly.platform.TenantTransactionManager;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -36,14 +40,36 @@ class IdentityRepository {
 						Role.valueOf(rs.getString("role"))), userId);
 	}
 
+	/**
+	 * Runs on every authenticated request, so it binds the scope and reads the membership in one
+	 * round trip: two statements sent together inside the caller's transaction. The caller starts
+	 * that transaction without a scope; the first statement here sets it, still transaction-local,
+	 * and row-level security applies to the second statement as usual.
+	 */
 	Optional<CurrentUser> findCurrentUser(UUID userId, UUID tenantId) {
-		return jdbc.query("""
+		String sql = TenantTransactionManager.BIND_SCOPE_SQL + """
+				;
 				SELECT u.email, u.display_name, m.role
 				FROM memberships m JOIN app_users u ON u.id = m.user_id
-				WHERE m.user_id = ? AND m.tenant_id = ?""",
-				(rs, i) -> new CurrentUser(userId, tenantId, rs.getString("email"), rs.getString("display_name"),
-						Role.valueOf(rs.getString("role"))), userId, tenantId)
-				.stream().findFirst();
+				WHERE m.user_id = ? AND m.tenant_id = ?""";
+		return jdbc.execute((ConnectionCallback<Optional<CurrentUser>>) connection -> {
+			try (PreparedStatement statement = connection.prepareStatement(sql)) {
+				statement.setString(1, tenantId.toString());
+				statement.setString(2, userId.toString());
+				statement.setObject(3, userId);
+				statement.setObject(4, tenantId);
+				statement.execute();
+				if (!statement.getMoreResults()) {
+					throw new IllegalStateException("Expected the membership query's result");
+				}
+				try (ResultSet rs = statement.getResultSet()) {
+					return rs.next()
+							? Optional.of(new CurrentUser(userId, tenantId, rs.getString("email"), rs.getString("display_name"),
+									Role.valueOf(rs.getString("role"))))
+							: Optional.empty();
+				}
+			}
+		});
 	}
 
 	List<Member> members(UUID tenantId) {

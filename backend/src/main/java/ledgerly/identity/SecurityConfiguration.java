@@ -2,6 +2,7 @@ package ledgerly.identity;
 
 import jakarta.servlet.http.HttpServletResponse;
 import ledgerly.platform.RequestIdFilter;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
@@ -12,6 +13,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.transaction.support.TransactionOperations;
 
 @Configuration
 @EnableMethodSecurity
@@ -20,6 +22,19 @@ class SecurityConfiguration {
 	@Bean
 	PasswordEncoder passwordEncoder() {
 		return new BCryptPasswordEncoder(10);
+	}
+
+	/**
+	 * Session storage runs without a surrounding transaction. Reading a session and refreshing its
+	 * last access time are one statement each, so a transaction only added a COMMIT round trip to
+	 * every request. The one multi-statement case is creating a session at login: if it fails
+	 * half-way, what remains is a session row without attributes, which authenticates nobody and
+	 * is removed by the expiry clean-up.
+	 */
+	@Bean
+	@Qualifier("springSessionTransactionOperations")
+	TransactionOperations springSessionTransactionOperations() {
+		return TransactionOperations.withoutTransaction();
 	}
 
 	@Bean
