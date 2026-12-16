@@ -645,6 +645,110 @@ class SalesOrderIntegrationTest {
 				.isEqualTo("CUSTOMER_INACTIVE");
 	}
 
+	// --- More races ---------------------------------------------------------------------------
+
+	@Test
+	@ResourceLock(value = TENANT_ORDERS, mode = ResourceAccessMode.READ)
+	void twentyApprovalsOfOneOrderApproveAndAllocateItOnce() throws Exception {
+		World world = newWorld(AMPLE_CREDIT);
+		UUID item = newItem(1_000_000);
+		receive(world, item, 10);
+		Reply pending = submitted(world, item, 4);
+		assertThat(pending.text("status")).isEqualTo("PENDING_APPROVAL");
+		String body = "{\"version\":" + pending.body().get("version").asInt() + "}";
+
+		// Accounting and the admin both may approve, and both press the button ten times at once.
+		List<Callable<Reply>> tasks = new ArrayList<>();
+		for (int i = 0; i < RACERS; i++) {
+			String approver = i % 2 == 0 ? ACCOUNTING : ADMIN;
+			tasks.add(() -> call("POST", "/api/orders/" + pending.id() + "/approve", login(approver), body));
+		}
+		List<Reply> replies = race(tasks);
+
+		assertThat(replies).filteredOn(r -> r.status() == 200).hasSize(1);
+		assertThat(replies).filteredOn(r -> r.status() == 409)
+				.hasSize(RACERS - 1).allMatch(r -> List.of("STALE_VERSION", "ILLEGAL_TRANSITION").contains(r.code()));
+		Reply approved = order(pending.id());
+		assertThat(approved.text("status")).isEqualTo("CONFIRMED");
+		assertThat(line(approved, item).get("reservedQty").asLong()).isEqualTo(4);
+		assertThat(balance(world, item)).as("reserved once, not once per approval").isEqualTo(new Figures(10, 4));
+		assertThat(movementTotal(world, item, "RESERVE")).isEqualTo(4);
+		List<String> actions = new ArrayList<>();
+		call("GET", "/api/orders/" + pending.id() + "/timeline", login(SALES), null).body()
+				.forEach(entry -> actions.add(entry.get("action").asString()));
+		assertThat(actions).containsExactly("ORDER_CREATED", "ORDER_SUBMITTED", "ORDER_APPROVED", "ORDER_ALLOCATED");
+	}
+
+	@Test
+	@ResourceLock(value = TENANT_ORDERS, mode = ResourceAccessMode.READ)
+	void aCancellationRacingWithAShipmentLetsExactlyOneOfThemWin() throws Exception {
+		World world = newWorld(AMPLE_CREDIT);
+		UUID item = newItem(1_000);
+		int pairs = RACERS / 2;
+		receive(world, item, pairs * 5L);
+		List<Reply> orders = race(pairs, () -> submitted(world, item, 5));
+		assertThat(balance(world, item)).isEqualTo(new Figures(pairs * 5L, pairs * 5L));
+
+		// For each of ten orders, sales cancels at the moment the warehouse ships.
+		List<Callable<Reply>> tasks = new ArrayList<>();
+		for (Reply order : orders) {
+			tasks.add(() -> call("POST", "/api/orders/" + order.id() + "/cancel", login(SALES),
+					"{\"version\":" + order.body().get("version").asInt() + ",\"reason\":\"customer withdrew\"}"));
+			tasks.add(() -> ship(WAREHOUSE, order.id(), UUID.randomUUID(), lineId(order, item), 5));
+		}
+		List<Reply> replies = race(tasks);
+
+		long shipped = 0;
+		long cancelled = 0;
+		for (int i = 0; i < pairs; i++) {
+			Reply cancel = replies.get(2 * i);
+			Reply shipment = replies.get(2 * i + 1);
+			Reply after = order(orders.get(i).id());
+			assertThat(List.of(cancel.status(), shipment.status())).as("exactly one wins: %s / %s", cancel.body(), shipment.body())
+					.containsExactlyInAnyOrder(cancel.status() == 200 ? 200 : 201, 409);
+			assertThat(line(after, item).get("reservedQty").asLong()).isZero();
+			if (cancel.status() == 200) {
+				assertThat(shipment.code()).isEqualTo("ILLEGAL_TRANSITION");
+				assertThat(after.text("status")).isEqualTo("CANCELLED");
+				assertThat(line(after, item).get("shippedQty").asLong()).isZero();
+				cancelled++;
+			} else {
+				assertThat(cancel.code()).isIn("STALE_VERSION", "ILLEGAL_TRANSITION");
+				assertThat(after.text("status")).isEqualTo("SHIPPED");
+				assertThat(line(after, item).get("shippedQty").asLong()).isEqualTo(5);
+				shipped++;
+			}
+		}
+		assertThat(shipped + cancelled).isEqualTo(pairs);
+		assertThat(balance(world, item)).isEqualTo(new Figures((pairs - shipped) * 5, 0));
+		assertThat(movementTotal(world, item, "SHIPMENT")).isEqualTo(shipped * 5);
+		assertThat(movementTotal(world, item, "RELEASE")).isEqualTo(cancelled * 5);
+		assertThat(movementTotal(world, item, "RESERVE")).isEqualTo(pairs * 5L);
+	}
+
+	@Test
+	@ResourceLock(value = TENANT_ORDERS, mode = ResourceAccessMode.READ)
+	void twentyReturnsOfOneShipmentLineNeverReturnMoreThanShipped() throws Exception {
+		World world = newWorld(AMPLE_CREDIT);
+		UUID item = newItem(1_000);
+		receive(world, item, 10);
+		Reply order = submitted(world, item, 10);
+		Reply shipment = ship(WAREHOUSE, order.id(), UUID.randomUUID(), lineId(order, item), 10);
+		UUID shipmentLine = UUID.fromString(shipment.body().get("lines").get(0).get("id").asString());
+
+		// Twenty returns of one unit each, every one with its own key, against ten shipped units.
+		List<Reply> replies = race(RACERS, () -> returnGoods(WAREHOUSE, shipment.id(), UUID.randomUUID(), shipmentLine, 1));
+
+		assertThat(replies).filteredOn(r -> r.status() == 201).hasSize(10);
+		assertThat(replies).filteredOn(r -> r.status() == 409 && r.code().equals("RETURN_EXCEEDS_SHIPPED")).hasSize(RACERS - 10);
+		assertThat(line(order(order.id()), item).get("returnedQty").asLong()).isEqualTo(10);
+		assertThat(balance(world, item)).isEqualTo(new Figures(10, 0));
+		assertThat(movementTotal(world, item, "RETURN")).isEqualTo(10);
+		assertThat(call("GET", "/api/orders/" + order.id() + "/returns", login(SALES), null).body()).hasSize(10);
+		JsonNode posted = call("GET", "/api/orders/" + order.id() + "/shipments", login(SALES), null).body().get(0).get("lines").get(0);
+		assertThat(posted.get("returnedQty").asLong()).isEqualTo(10);
+	}
+
 	// --- Snapshots ----------------------------------------------------------------------------
 
 	@Test
@@ -1067,7 +1171,10 @@ class SalesOrderIntegrationTest {
 					           (SELECT count(*) FROM (
 					                SELECT order_no AS no FROM sales_orders UNION ALL
 					                SELECT shipment_no FROM shipments UNION ALL
-					                SELECT return_no FROM sales_returns) d
+					                SELECT return_no FROM sales_returns UNION ALL
+					                SELECT invoice_no FROM invoices UNION ALL
+					                SELECT credit_no FROM credit_notes UNION ALL
+					                SELECT receipt_no FROM receipts) d
 					            WHERE d.no LIKE '%-' || s.doc_type || '-' || s.year || '-%') AS documents
 					    FROM document_sequences s) t
 					WHERE t.last_value <> t.documents""", Integer.class));

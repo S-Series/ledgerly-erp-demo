@@ -5,3 +5,11 @@ spring:
       # Tests run in parallel and several races start 20 requests at once. Kept below the 50
       # rounds of the pooled-connection test, which relies on connections being reused.
       maximum-pool-size: 40
+ledgerly:
+  bank:
+    worker:
+      # Tests run the worker themselves, so that they decide when an event is processed.
+      enabled: false
+      backoff-seconds: 1
+  mock-bank:
+    enabled: true
