@@ -550,6 +550,7 @@ export interface MonthlySalesReport {
 }
 
 export interface DemoStatus {
+  enabled: boolean
   demoTenant: boolean
   mockBank: boolean
 }

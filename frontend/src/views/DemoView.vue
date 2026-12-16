@@ -55,8 +55,9 @@ onMounted(async () => {
   <section>
     <h2>데모 시나리오</h2>
     <p v-if="error" class="error">{{ error }}</p>
-    <p v-if="status && !status.demoTenant">이 회사는 데모 테넌트가 아니라서 시나리오를 실행할 수 없어요.</p>
-    <template v-if="status && status.demoTenant">
+    <p v-if="status && !status.enabled">이 서버에서는 데모 시나리오가 꺼져 있어요.</p>
+    <p v-else-if="status && !status.demoTenant">이 회사는 데모 테넌트가 아니라서 시나리오를 실행할 수 없어요.</p>
+    <template v-if="status && status.enabled && status.demoTenant">
       <p>실제 서비스, 웹훅, 워커를 그대로 거쳐요. 실행하면 이 회사의 문서와 전표가 실제로 생겨요.</p>
       <p v-if="!status.mockBank">서버에서 모의 은행이 꺼져 있어서 입금 시나리오는 실행할 수 없어요.</p>
       <table>

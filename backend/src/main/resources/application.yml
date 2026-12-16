@@ -1,5 +1,10 @@
 server:
   port: ${PORT:8080}
+  # Finish the requests in flight before stopping (a deploy sends SIGTERM).
+  shutdown: graceful
+  # Behind a TLS-terminating proxy set this to "native", so that the scheme and host the browser
+  # used are the ones the application sees. Left off elsewhere: the headers can be forged.
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
   servlet:
     session:
       timeout: 8h
@@ -11,6 +16,12 @@ server:
 spring:
   application:
     name: ledgerly
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  web:
+    resources:
+      # The built frontend is served by WebAppConfiguration, with the page fallback.
+      add-mappings: false
   datasource:
     # Request-serving connection: a role that owns nothing and is subject to row-level security.
     url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/ledgerly}
@@ -18,6 +29,9 @@ spring:
     password: ${DB_PASSWORD:ledgerly_app}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:10}
+      # Retire connections before the database or a pooler in front of it drops them.
+      max-lifetime: 600000
+      keepalive-time: 120000
   flyway:
     # Migrations run as the schema owner, never as the app role.
     url: ${DB_MIGRATION_URL:${DB_URL:jdbc:postgresql://127.0.0.1:5432/ledgerly}}
@@ -33,6 +47,10 @@ logging:
   pattern:
     level: "%5p [%X{requestId:-}]"
 ledgerly:
+  demo:
+    # The administrator's demo scenario panel. Off unless asked for; even when on, the scenarios
+    # refuse every tenant that is not marked as a demo tenant.
+    scenarios-enabled: ${DEMO_SCENARIOS_ENABLED:false}
   bank:
     # Shared secret for the signature on bank notifications. No default: without it the webhook
     # refuses everything, unless the mock bank below is on, which brings its own local-only secret.

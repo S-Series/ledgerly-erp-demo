@@ -11,6 +11,8 @@ ledgerly:
       # Tests run the worker themselves, so that they decide when an event is processed.
       enabled: false
       backoff-seconds: 1
+  demo:
+    scenarios-enabled: true
   mock-bank:
     enabled: true
   toss:

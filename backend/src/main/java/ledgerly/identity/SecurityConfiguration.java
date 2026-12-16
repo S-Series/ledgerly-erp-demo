@@ -5,6 +5,7 @@ import ledgerly.platform.RequestIdFilter;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -55,6 +56,11 @@ class SecurityConfiguration {
 						.requestMatchers("/webhooks/bank").permitAll()
 						// Neither has the payment gateway. What it sends is only a hint; the facts are fetched from it.
 						.requestMatchers("/webhooks/toss").permitAll()
+						.requestMatchers("/api/**").authenticated()
+						// What is left is the built Vue application: files and page paths that answer with
+						// index.html (see WebAppConfiguration). It holds no data; every figure comes from /api.
+						.requestMatchers(HttpMethod.GET, "/**").permitAll()
+						.requestMatchers(HttpMethod.HEAD, "/**").permitAll()
 						.anyRequest().authenticated())
 				.exceptionHandling(errors -> errors
 						.authenticationEntryPoint((request, response, e) ->

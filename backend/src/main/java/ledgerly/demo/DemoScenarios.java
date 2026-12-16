@@ -18,6 +18,7 @@ import ledgerly.platform.ApiException;
 import ledgerly.platform.TenantContext;
 import ledgerly.sales.SalesOrderService;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -32,11 +33,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * use, so what the panel shows is the application's real answer. The one liberty is in the
  * approval scenario, where the order is written and submitted in the name of the tenant's sales
  * member (an approver may not approve an order of their own), and the audit trail says so in the
- * order's note. Every scenario refuses a tenant that is not marked as a demo tenant.
+ * order's note. Every scenario refuses a tenant that is not marked as a demo tenant, and all of them
+ * are off unless the server is started with {@code DEMO_SCENARIOS_ENABLED=true}.
  */
 @Service
 public class DemoScenarios {
-	public record Status(boolean demoTenant, boolean mockBank) {}
+	public record Status(boolean enabled, boolean demoTenant, boolean mockBank) {}
 
 	/** {@code log} is what happened, in order; {@code facts} are the figures a screen may want to show or link to. */
 	public record Outcome(String scenario, List<String> log, Map<String, Object> facts) {}
@@ -48,10 +50,12 @@ public class DemoScenarios {
 	private final ObjectProvider<MockBank> mockBank;
 	private final SalesOrderService orders;
 	private final BankEventWorker worker;
+	private final boolean enabled;
 
 	DemoScenarios(JdbcTemplate jdbc, TransactionTemplate transactions, ObjectProvider<MockBank> mockBank, SalesOrderService orders,
-			BankEventWorker worker) {
+			BankEventWorker worker, @Value("${ledgerly.demo.scenarios-enabled:false}") boolean enabled) {
 		this.worker = worker;
+		this.enabled = enabled;
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.mockBank = mockBank;
@@ -59,7 +63,7 @@ public class DemoScenarios {
 	}
 
 	public Status status() {
-		return new Status(isDemoTenant(), mockBank.getIfAvailable() != null);
+		return new Status(enabled, isDemoTenant(), mockBank.getIfAvailable() != null);
 	}
 
 	private boolean isDemoTenant() {
@@ -68,6 +72,9 @@ public class DemoScenarios {
 	}
 
 	private void requireDemoTenant() {
+		if (!enabled) {
+			throw new ApiException(HttpStatus.FORBIDDEN, "DEMO_SCENARIOS_DISABLED", "Demo scenarios are switched off on this server");
+		}
 		if (!isDemoTenant()) {
 			throw new ApiException(HttpStatus.FORBIDDEN, "NOT_A_DEMO_TENANT", "Demo scenarios run only on demo tenants");
 		}
