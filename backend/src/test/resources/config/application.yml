@@ -13,3 +13,12 @@ ledgerly:
       backoff-seconds: 1
   mock-bank:
     enabled: true
+  toss:
+    # A stand-in for Toss runs inside the tests on this port (see FakeToss); these are not real keys.
+    secret-key: test_sk_fake_key_for_the_stub
+    client-key: test_ck_fake_key_for_the_stub
+    api-base-url: http://127.0.0.1:18473
+    webhook-security-key: fake-webhook-security-key
+    recovery:
+      # Tests settle attempts themselves, so that they decide when it happens.
+      enabled: false

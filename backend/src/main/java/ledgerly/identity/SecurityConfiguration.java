@@ -53,6 +53,8 @@ class SecurityConfiguration {
 						.requestMatchers("/health", "/api/auth/login", "/api/auth/logout", "/error").permitAll()
 						// The bank has no session. Its notifications are authenticated by their signature instead.
 						.requestMatchers("/webhooks/bank").permitAll()
+						// Neither has the payment gateway. What it sends is only a hint; the facts are fetched from it.
+						.requestMatchers("/webhooks/toss").permitAll()
 						.anyRequest().authenticated())
 				.exceptionHandling(errors -> errors
 						.authenticationEntryPoint((request, response, e) ->

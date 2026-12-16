@@ -52,3 +52,18 @@ ledgerly:
     enabled: ${MOCK_BANK_ENABLED:false}
     # Where it delivers notifications; empty means this server's own webhook.
     target-url: ${MOCK_BANK_TARGET_URL:}
+  toss:
+    # Toss Payments, test mode only: keys that do not start with "test_" are refused at start-up.
+    # No defaults. Without both keys the gateway is off and the payment endpoints answer 503.
+    secret-key: ${TOSS_SECRET_KEY:}
+    client-key: ${TOSS_CLIENT_KEY:}
+    api-base-url: ${TOSS_API_BASE_URL:https://api.tosspayments.com}
+    # Optional. When set, the signature header of every webhook is checked with it.
+    webhook-security-key: ${TOSS_WEBHOOK_SECURITY_KEY:}
+    recovery:
+      enabled: ${TOSS_RECOVERY_ENABLED:true}
+      poll-ms: 30000
+      # A confirmation that has not been recorded after this long is settled by asking Toss.
+      confirm-age-seconds: 60
+      # An attempt nobody completed is retired after this long (Toss gives a payment 30 minutes).
+      ready-expiry-seconds: 3600
