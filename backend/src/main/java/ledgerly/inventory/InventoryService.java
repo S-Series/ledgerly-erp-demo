@@ -17,6 +17,7 @@ import ledgerly.platform.RequestIdFilter;
 import ledgerly.platform.TenantContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -27,6 +28,9 @@ import org.springframework.transaction.annotation.Transactional;
  * key and the same content returns the original ledger row and changes nothing; this is what makes
  * a retry after a timeout safe. A failed attempt records nothing, so its key may be used again.
  *
+ * <p>Orders never touch the stock tables themselves: allocation, shipment and return go through
+ * {@link #reserveAvailable}, {@link #ship} and {@link #receiveReturn} inside the order's transaction.
+ *
  * <p>The ledger is its own audit trail (actor, request id, quantities after the change), so stock
  * operations do not also write to the general audit log.
  */
@@ -35,7 +39,7 @@ public class InventoryService {
 	/** Largest quantity one movement may carry; keeps sums far away from bigint overflow. */
 	public static final long MAX_QUANTITY = 1_000_000_000_000L;
 
-	public enum MovementType { RECEIPT, ADJUSTMENT, RESERVE, RELEASE }
+	public enum MovementType { RECEIPT, ADJUSTMENT, RESERVE, RELEASE, SHIPMENT, RETURN }
 
 	public record Movement(long id, UUID itemId, String sku, UUID warehouseId, String warehouseCode, MovementType type,
 			long quantity, long onHandAfter, long reservedAfter, String reason, String referenceType, String referenceId,
@@ -90,6 +94,68 @@ public class InventoryService {
 		requirePositive(quantity);
 		return apply(new Draft(itemId, warehouseId, MovementType.RELEASE, quantity, null, referenceType, referenceId,
 				idempotencyKey, null));
+	}
+
+	// --- Movements that belong to a document ---------------------------------------------------
+	// The methods below are called while a sales order, shipment or return is being posted. That
+	// document is what makes the request idempotent and what proves the item and warehouse exist,
+	// so these go straight to the guarded UPDATE and the ledger row: two statements, and the stock
+	// row is locked for no longer than it has to be.
+
+	/**
+	 * Reserves as much of {@code wanted} as is free right now and returns that quantity, possibly
+	 * zero. Unlike {@link #reserve}, running short is an answer, not an error, so the caller's
+	 * transaction stays usable. Reading what is free and reserving it is one statement that locks
+	 * the balance row first, so two callers cannot both take the same units.
+	 */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public long reserveAvailable(UUID itemId, UUID warehouseId, long wanted, String referenceType, String referenceId) {
+		requirePositive(wanted);
+		TenantContext.Scope scope = TenantContext.required();
+		Optional<InventoryRepository.Taken> taken = repository.reserveUpTo(scope.tenantId(), itemId, warehouseId, wanted);
+		if (taken.isEmpty()) {
+			return 0;
+		}
+		record(scope, new Draft(itemId, warehouseId, MovementType.RESERVE, taken.get().quantity(), null, referenceType,
+				referenceId, UUID.randomUUID(), null), taken.get().after());
+		return taken.get().quantity();
+	}
+
+	/** Gives back what a document had reserved and will not ship. */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void unreserve(UUID itemId, UUID warehouseId, long quantity, String referenceType, String referenceId) {
+		post(new Draft(itemId, warehouseId, MovementType.RELEASE, quantity, null, referenceType, referenceId,
+				UUID.randomUUID(), null));
+	}
+
+	/**
+	 * Sends reserved stock out of the warehouse: on hand and reserved both go down by the quantity.
+	 * {@code movementKey} is derived from the shipment's own idempotency key, so the unique
+	 * constraint on it is a last stop against posting one shipment line twice.
+	 */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void ship(UUID itemId, UUID warehouseId, long quantity, String referenceType, String referenceId, UUID movementKey) {
+		post(new Draft(itemId, warehouseId, MovementType.SHIPMENT, quantity, null, referenceType, referenceId, movementKey, null));
+	}
+
+	/** Takes returned goods back on hand. */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void receiveReturn(UUID itemId, UUID warehouseId, long quantity, String reason, String referenceType,
+			String referenceId, UUID movementKey) {
+		post(new Draft(itemId, warehouseId, MovementType.RETURN, quantity, blankToNull(reason), referenceType, referenceId,
+				movementKey, null));
+	}
+
+	private void post(Draft draft) {
+		requirePositive(draft.quantity());
+		TenantContext.Scope scope = TenantContext.required();
+		record(scope, draft, change(scope.tenantId(), draft));
+	}
+
+	private Movement record(TenantContext.Scope scope, Draft draft, Quantities after) {
+		Draft hashed = new Draft(draft.itemId(), draft.warehouseId(), draft.type(), draft.quantity(), draft.reason(),
+				draft.referenceType(), draft.referenceId(), draft.idempotencyKey(), hash(draft));
+		return repository.insertMovement(scope.tenantId(), scope.userId(), RequestIdFilter.current(), hashed, after);
 	}
 
 	@Transactional(readOnly = true)
@@ -147,8 +213,15 @@ public class InventoryService {
 		repository.ensureBalance(tenantId, draft.itemId(), draft.warehouseId());
 
 		// Throwing rolls the transaction back, including the empty balance row created just above.
-		Quantities after = switch (draft.type()) {
-			case RECEIPT, ADJUSTMENT -> repository.changeOnHand(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
+		Quantities after = change(tenantId, draft);
+		Movement movement = repository.insertMovement(tenantId, scope.userId(), RequestIdFilter.current(), draft, after);
+		return new Result(movement, false);
+	}
+
+	/** The guarded UPDATE of the balance row. A missing row counts as a quantity of zero. */
+	private Quantities change(UUID tenantId, Draft draft) {
+		return switch (draft.type()) {
+			case RECEIPT, ADJUSTMENT, RETURN -> repository.changeOnHand(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
 					.orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_STOCK",
 							"Not enough stock: the change would take the quantity on hand below zero or below what is reserved"));
 			case RESERVE -> repository.reserve(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
@@ -157,9 +230,10 @@ public class InventoryService {
 			case RELEASE -> repository.release(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
 					.orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_RESERVATION",
 							"More than the reserved quantity cannot be released"));
+			case SHIPMENT -> repository.ship(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
+					.orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_RESERVATION",
+							"More than the reserved quantity cannot be shipped"));
 		};
-		Movement movement = repository.insertMovement(tenantId, scope.userId(), RequestIdFilter.current(), draft, after);
-		return new Result(movement, false);
 	}
 
 	private static void requirePositive(long quantity) {

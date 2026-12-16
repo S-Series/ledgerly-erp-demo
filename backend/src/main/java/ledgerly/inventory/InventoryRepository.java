@@ -95,6 +95,36 @@ class InventoryRepository {
 				InventoryRepository::quantities, quantity, tenantId, itemId, warehouseId, quantity).stream().findFirst();
 	}
 
+	/** Only reserved stock ships, so both figures go down together or not at all. */
+	Optional<Quantities> ship(UUID tenantId, UUID itemId, UUID warehouseId, long quantity) {
+		return jdbc.query("""
+				UPDATE stock_balances SET on_hand = on_hand - ?, reserved = reserved - ?, updated_at = now()
+				WHERE tenant_id = ? AND item_id = ? AND warehouse_id = ? AND reserved >= ?
+				RETURNING on_hand, reserved""",
+				InventoryRepository::quantities, quantity, quantity, tenantId, itemId, warehouseId, quantity).stream().findFirst();
+	}
+
+	/**
+	 * Reserves up to {@code wanted} of what is free, in one statement: the balance row is locked,
+	 * what is free is read from the locked row, and that much (at most {@code wanted}) is reserved.
+	 * Empty when nothing is free or there is no balance row.
+	 */
+	Optional<Taken> reserveUpTo(UUID tenantId, UUID itemId, UUID warehouseId, long wanted) {
+		return jdbc.query("""
+				WITH current AS (
+				    SELECT on_hand - reserved AS free FROM stock_balances
+				    WHERE tenant_id = ? AND item_id = ? AND warehouse_id = ? FOR UPDATE
+				)
+				UPDATE stock_balances b SET reserved = b.reserved + least(?, current.free), updated_at = now()
+				FROM current
+				WHERE b.tenant_id = ? AND b.item_id = ? AND b.warehouse_id = ? AND current.free > 0
+				RETURNING least(?, current.free) AS taken, b.on_hand, b.reserved""",
+				(rs, i) -> new Taken(rs.getLong("taken"), quantities(rs, i)),
+				tenantId, itemId, warehouseId, wanted, tenantId, itemId, warehouseId, wanted).stream().findFirst();
+	}
+
+	record Taken(long quantity, Quantities after) {}
+
 	Movement insertMovement(UUID tenantId, UUID actorUserId, String requestId, Draft draft, Quantities after) {
 		return jdbc.queryForObject("""
 				WITH m AS (
