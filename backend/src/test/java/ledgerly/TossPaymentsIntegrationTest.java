@@ -619,6 +619,8 @@ class TossPaymentsIntegrationTest extends BillingTestSupport {
 		String body = toss.webhook(s.payment());
 		assertThat(deliver(body)).isEqualTo("PROCESSED");
 		assertThat(ok(notifyToss(body)).text("status")).isEqualTo("DUPLICATE");
+		// The gateway still calls it partially cancelled (see FakeToss); our status follows the amounts, not that word.
+		assertThat(s.payment().status).isEqualTo("PARTIAL_CANCELED");
 		Reply gone = attempt(t, s.attemptId());
 		assertThat(gone.text("status")).isEqualTo("CANCELED");
 		assertThat(gone.number("canceledAmount")).isEqualTo(11_000);

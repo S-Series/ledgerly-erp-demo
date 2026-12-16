@@ -282,7 +282,9 @@ class FakeToss {
 				return error(403, "FAKE_NOT_CANCELABLE_AMOUNT", "more than is left of this payment");
 			}
 			payment.balance -= take;
-			payment.status = payment.balance == 0 ? "CANCELED" : "PARTIAL_CANCELED";
+			// Seen on the real test API: a payment cancelled in parts stays PARTIAL_CANCELED when nothing is left;
+			// only a cancel of the whole payment in one go makes it CANCELED. The balance is what tells.
+			payment.status = payment.balance == 0 && payment.cancels.isEmpty() ? "CANCELED" : "PARTIAL_CANCELED";
 			payment.lastTransactionKey = txKey();
 			payment.cancelExecutions.incrementAndGet();
 			Map<String, Object> cancel = new LinkedHashMap<>();

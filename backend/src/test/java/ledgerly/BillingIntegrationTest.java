@@ -16,6 +16,8 @@ import ledgerly.bank.BankSignature;
 import ledgerly.ledger.Ledger;
 import ledgerly.platform.SystemActor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
 import tools.jackson.databind.JsonNode;
@@ -932,6 +934,8 @@ class BillingIntegrationTest extends BillingTestSupport {
 	// --- Invariants ---------------------------------------------------------------------------
 
 	@Test
+	// Reads the ledger as MOA's accounting user, whose role another test changes for a moment.
+	@ResourceLock(value = PlatformIntegrationTest.MOA_STATE, mode = ResourceAccessMode.READ)
 	void theBooksOfEveryTenantBalanceAndReconcile() {
 		Tenant t = tenant();
 		World world = newWorld(t);
