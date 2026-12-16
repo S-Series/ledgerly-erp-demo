@@ -535,6 +535,9 @@ final class MockSimulation {
 		if (chance(0.02)) {
 			Instant cancelAt = later(at, 24, 144);
 			schedule(cancelAt, () -> end(order, cancelAt, "CANCELLED", "ORDER_CANCELLED", "작성 후 진행하지 않음", context.sales()));
+		} else if (chance(0.01)) {
+			// Written and then forgotten: it stays a draft.
+			return;
 		} else {
 			// Most drafts are sent on within two hours; a few are left for days.
 			Instant submitAt = chance(0.04) ? later(at, 24, 144) : later(at, 0.1, 2);
@@ -583,6 +586,10 @@ final class MockSimulation {
 			allocate(order, at, context.sales());
 			planShipment(order, at);
 		} else {
+			if (chance(0.03)) {
+				// Nobody has decided yet: it waits in the approval queue.
+				return;
+			}
 			Instant decideAt = later(at, 1, 30);
 			UUID approver = chance(0.6) ? context.admin() : context.accounting();
 			schedule(decideAt, chance(0.88) ? () -> approve(order, decideAt, approver) : () -> reject(order, decideAt, approver));
