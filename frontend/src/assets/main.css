@@ -1,0 +1,45 @@
+/* Placeholder styling only. Visual design is intentionally deferred. */
+:root {
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #1f2328;
+}
+body {
+  margin: 0;
+  background: #f6f8fa;
+}
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+section {
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #d0d7de;
+}
+label {
+  display: block;
+  margin-bottom: 8px;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 4px 8px;
+}
+.error {
+  color: #cf222e;
+}
