@@ -1,0 +1,13 @@
+# Local development database only.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db/bootstrap.sql:/docker-entrypoint-initdb.d/bootstrap.sql:ro
+      - ledgerly-db:/var/lib/postgresql/data
+volumes:
+  ledgerly-db:
