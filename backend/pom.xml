@@ -36,7 +36,7 @@
 		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
-			<scope>runtime</scope>
+			<!-- Compile scope: the mock data generator uses the driver's COPY API. -->
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
