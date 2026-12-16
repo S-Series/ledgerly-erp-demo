@@ -13,8 +13,9 @@ const session = useSessionStore()
       <RouterLink to="/items">품목</RouterLink>
       <RouterLink to="/warehouses">창고</RouterLink>
       <RouterLink to="/stock">재고</RouterLink>
+      <RouterLink to="/orders">수주</RouterLink>
     </nav>
-    <!-- Keyed by path so the three catalog screens do not share one component's state. -->
+    <!-- Keyed by path so screens that share a component (the three catalogs, new and edit order) do not share its state. -->
     <RouterView :key="$route.path" />
   </main>
 </template>

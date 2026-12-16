@@ -3,6 +3,9 @@ import { useSessionStore } from '@/stores/session'
 import CatalogView from '@/views/CatalogView.vue'
 import HomeView from '@/views/HomeView.vue'
 import LoginView from '@/views/LoginView.vue'
+import OrderDetailView from '@/views/OrderDetailView.vue'
+import OrderFormView from '@/views/OrderFormView.vue'
+import OrdersView from '@/views/OrdersView.vue'
 import StockView from '@/views/StockView.vue'
 
 const router = createRouter({
@@ -13,6 +16,10 @@ const router = createRouter({
     { path: '/items', name: 'items', component: CatalogView, props: { kind: 'items' } },
     { path: '/warehouses', name: 'warehouses', component: CatalogView, props: { kind: 'warehouses' } },
     { path: '/stock', name: 'stock', component: StockView },
+    { path: '/orders', name: 'orders', component: OrdersView },
+    { path: '/orders/new', name: 'order-new', component: OrderFormView },
+    { path: '/orders/:id', name: 'order', component: OrderDetailView, props: true },
+    { path: '/orders/:id/edit', name: 'order-edit', component: OrderFormView, props: true },
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
   ],
 })

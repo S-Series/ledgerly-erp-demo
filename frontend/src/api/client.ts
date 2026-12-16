@@ -139,10 +139,112 @@ export interface Movement {
   sku: string
   warehouseId: string
   warehouseCode: string
-  type: 'RECEIPT' | 'ADJUSTMENT' | 'RESERVE' | 'RELEASE'
+  type: 'RECEIPT' | 'ADJUSTMENT' | 'RESERVE' | 'RELEASE' | 'SHIPMENT' | 'RETURN'
   quantity: number
   onHandAfter: number
   reservedAfter: number
   reason: string | null
   createdAt: string
+}
+
+export type OrderStatus =
+  | 'DRAFT'
+  | 'PENDING_APPROVAL'
+  | 'CONFIRMED'
+  | 'PARTIALLY_SHIPPED'
+  | 'SHIPPED'
+  | 'CLOSED'
+  | 'CANCELLED'
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  DRAFT: '작성 중',
+  PENDING_APPROVAL: '승인 대기',
+  CONFIRMED: '확정',
+  PARTIALLY_SHIPPED: '부분 출고',
+  SHIPPED: '출고 완료',
+  CLOSED: '마감',
+  CANCELLED: '취소',
+}
+
+export interface OrderSummary {
+  id: string
+  orderNo: string
+  status: OrderStatus
+  customerCode: string
+  customerName: string
+  warehouseCode: string
+  total: number
+  currency: string
+  createdAt: string
+}
+
+export interface OrderLine {
+  id: string
+  lineNo: number
+  itemId: string
+  sku: string
+  itemName: string
+  unit: string
+  unitPrice: number
+  quantity: number
+  lineTotal: number
+  reservedQty: number
+  shippedQty: number
+  returnedQty: number
+  backorderedQty: number
+}
+
+/** Amounts are in minor currency units and are always the server's figures. */
+export interface Order {
+  id: string
+  orderNo: string
+  status: OrderStatus
+  customerId: string
+  customerCode: string
+  customerName: string
+  warehouseId: string
+  warehouseCode: string
+  currency: string
+  taxRateBps: number
+  subtotal: number
+  tax: number
+  total: number
+  note: string | null
+  approvalReasons: string[]
+  createdBy: string
+  submittedBy: string | null
+  approvedBy: string | null
+  rejectionReason: string | null
+  closeReason: string | null
+  version: number
+  lines: OrderLine[]
+}
+
+export interface ShipmentLine {
+  id: string
+  orderLineId: string
+  sku: string
+  itemName: string
+  unit: string
+  quantity: number
+  returnedQty: number
+}
+
+export interface Shipment {
+  id: string
+  shipmentNo: string
+  createdAt: string
+  lines: ShipmentLine[]
+}
+
+export interface TimelineEntry {
+  at: string
+  action: string
+  actorName: string | null
+  fromStatus: OrderStatus | null
+  toStatus: OrderStatus | null
+  reason: string | null
+  requestId: string | null
+  detail: string | null
+  document: { type: 'SHIPMENT' | 'RETURN'; number: string; lines: { sku: string; itemName: string; quantity: number }[] } | null
 }
