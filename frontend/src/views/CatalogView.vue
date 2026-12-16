@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, type Page } from '@/api/client'
+import { api, ApiError, type Page } from '@/api/client'
 import { useSessionStore } from '@/stores/session'
 
 type Kind = 'customers' | 'items' | 'warehouses'
@@ -86,6 +86,16 @@ async function load(more: boolean) {
   }
 }
 
+async function showCurrent(id: string) {
+  try {
+    const fresh = await api<Row>('GET', `/api/${props.kind}/${id}`)
+    await load(false)
+    resetForm(fresh)
+  } catch (e) {
+    error.value = message(e)
+  }
+}
+
 async function save() {
   busy.value = true
   error.value = ''
@@ -108,7 +118,15 @@ async function save() {
     resetForm(null)
     await load(false)
   } catch (e) {
-    error.value = message(e)
+    const stale = e instanceof ApiError && e.code === 'STALE_VERSION' ? editing.value : null
+    if (stale) {
+      // Someone else saved first. Show their values in the form and the list, so that the next
+      // save is a decision made on current data rather than a blind overwrite or an endless 409.
+      await showCurrent(stale.id)
+      error.value = '다른 사용자가 먼저 저장했습니다. 최신 값을 불러왔으니 확인한 뒤 다시 저장하세요.'
+    } else {
+      error.value = message(e)
+    }
   } finally {
     busy.value = false
   }

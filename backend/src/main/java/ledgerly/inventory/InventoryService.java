@@ -150,7 +150,7 @@ public class InventoryService {
 		Quantities after = switch (draft.type()) {
 			case RECEIPT, ADJUSTMENT -> repository.changeOnHand(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
 					.orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_STOCK",
-							"The change would leave less stock on hand than is reserved"));
+							"Not enough stock: the change would take the quantity on hand below zero or below what is reserved"));
 			case RESERVE -> repository.reserve(tenantId, draft.itemId(), draft.warehouseId(), draft.quantity())
 					.orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_STOCK",
 							"Not enough unreserved stock"));
