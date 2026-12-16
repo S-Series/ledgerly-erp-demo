@@ -17,5 +17,14 @@ public final class Permission {
 	/** Post shipments and returns. */
 	public static final String INVENTORY_SHIP = "inventory:ship";
 
+	/** Post invoices for shipped goods and void them. Credit notes for returns follow the return itself. */
+	public static final String BILLING_INVOICE = "billing:invoice";
+	/** Apply receipts to invoices and reverse a receipt. */
+	public static final String PAYMENTS_MATCH = "payments:match";
+	/** Read the journal, the trial balance, the reconciliation and the bank notifications. */
+	public static final String LEDGER_READ = "ledger:read";
+	/** Close a fiscal period. */
+	public static final String LEDGER_CLOSE = "ledger:close";
+
 	private Permission() {}
 }

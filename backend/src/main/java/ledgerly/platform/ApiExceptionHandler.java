@@ -39,6 +39,13 @@ public class ApiExceptionHandler {
 
 	@ExceptionHandler(Exception.class)
 	ResponseEntity<ApiError> unexpected(Exception e) {
+		// The database refused a posting into a closed period (SQLSTATE LG001, see the V4 migration). Services
+		// check this first themselves; this is the case where the period was closed in between.
+		for (Throwable cause = e; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+			if (cause instanceof java.sql.SQLException sql && "LG001".equals(sql.getSQLState())) {
+				return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("PERIOD_CLOSED", "The period is closed"));
+			}
+		}
 		log.error("Unhandled error", e);
 		return ResponseEntity.internalServerError().body(ApiError.of("INTERNAL_ERROR", "Unexpected error"));
 	}

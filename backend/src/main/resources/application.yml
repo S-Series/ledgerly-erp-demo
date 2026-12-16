@@ -32,3 +32,23 @@ spring:
 logging:
   pattern:
     level: "%5p [%X{requestId:-}]"
+ledgerly:
+  bank:
+    # Shared secret for the signature on bank notifications. No default: without it the webhook
+    # refuses everything, unless the mock bank below is on, which brings its own local-only secret.
+    webhook-secret: ${BANK_WEBHOOK_SECRET:}
+    # A notification is accepted only if its signed timestamp is this close to now.
+    timestamp-tolerance-seconds: 300
+    worker:
+      enabled: ${BANK_WORKER_ENABLED:true}
+      poll-ms: 2000
+      # A worker that has not finished an event after this long is presumed dead.
+      lease-seconds: 60
+      max-attempts: 5
+      # Wait before the second attempt; doubles with every further attempt.
+      backoff-seconds: 5
+  mock-bank:
+    # A stand-in for the bank, for local runs and demos only. Never turn it on in production.
+    enabled: ${MOCK_BANK_ENABLED:false}
+    # Where it delivers notifications; empty means this server's own webhook.
+    target-url: ${MOCK_BANK_TARGET_URL:}

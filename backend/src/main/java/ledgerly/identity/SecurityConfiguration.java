@@ -51,6 +51,8 @@ class SecurityConfiguration {
 				.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.NEVER))
 				.authorizeHttpRequests(auth -> auth
 						.requestMatchers("/health", "/api/auth/login", "/api/auth/logout", "/error").permitAll()
+						// The bank has no session. Its notifications are authenticated by their signature instead.
+						.requestMatchers("/webhooks/bank").permitAll()
 						.anyRequest().authenticated())
 				.exceptionHandling(errors -> errors
 						.authenticationEntryPoint((request, response, e) ->
