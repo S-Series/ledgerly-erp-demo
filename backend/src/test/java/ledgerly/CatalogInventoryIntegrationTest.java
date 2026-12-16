@@ -343,8 +343,10 @@ class CatalogInventoryIntegrationTest {
 					FROM stock_balances b
 					FULL JOIN (
 					    SELECT item_id, warehouse_id,
-					           coalesce(sum(quantity) FILTER (WHERE type IN ('RECEIPT', 'ADJUSTMENT')), 0) AS on_hand,
-					           coalesce(sum(CASE type WHEN 'RESERVE' THEN quantity WHEN 'RELEASE' THEN -quantity ELSE 0 END), 0) AS reserved
+					           coalesce(sum(CASE WHEN type IN ('RECEIPT', 'ADJUSTMENT', 'RETURN') THEN quantity
+					                             WHEN type = 'SHIPMENT' THEN -quantity ELSE 0 END), 0) AS on_hand,
+					           coalesce(sum(CASE type WHEN 'RESERVE' THEN quantity WHEN 'RELEASE' THEN -quantity
+					                             WHEN 'SHIPMENT' THEN -quantity ELSE 0 END), 0) AS reserved
 					    FROM stock_movements GROUP BY item_id, warehouse_id
 					) l USING (item_id, warehouse_id)
 					WHERE coalesce(b.on_hand, 0) <> coalesce(l.on_hand, 0) OR coalesce(b.reserved, 0) <> coalesce(l.reserved, 0)""",

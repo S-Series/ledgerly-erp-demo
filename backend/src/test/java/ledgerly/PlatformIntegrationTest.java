@@ -174,7 +174,7 @@ class PlatformIntegrationTest {
 	@Test
 	void aPooledConnectionDoesNotCarryTheScopeIntoTheNextTransaction() throws Exception {
 		UUID moaAdmin = userId(login("admin@moa.example"));
-		for (int i = 0; i < 30; i++) { // more rounds than pool connections, so connections are reused
+		for (int i = 0; i < 50; i++) { // more rounds than pool connections, so connections are reused
 			assertThat(scoped(MOA, moaAdmin, () -> jdbc.queryForObject("SELECT count(*) FROM tenants", Integer.class))).isEqualTo(1);
 			assertThat(countInTransaction("tenants")).isZero();
 			assertThat(jdbc.queryForObject("SELECT count(*) FROM tenants", Integer.class)).isZero();

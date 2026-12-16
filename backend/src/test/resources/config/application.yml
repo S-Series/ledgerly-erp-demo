@@ -2,6 +2,6 @@
 spring:
   datasource:
     hikari:
-      # Tests run in parallel and the stock races start 20 requests at once. Kept below the 30
+      # Tests run in parallel and several races start 20 requests at once. Kept below the 50
       # rounds of the pooled-connection test, which relies on connections being reused.
-      maximum-pool-size: 20
+      maximum-pool-size: 40
