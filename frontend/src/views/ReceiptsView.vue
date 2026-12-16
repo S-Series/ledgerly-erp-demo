@@ -213,7 +213,7 @@ onMounted(refresh)
             <td>{{ receipt.receiptDate }}</td>
             <td>{{ RECEIPT_STATUS_LABELS[receipt.status] }}</td>
             <td>{{ receipt.customerCode }} {{ receipt.customerName }}</td>
-            <td>{{ receipt.payerName }} {{ receipt.memo }}</td>
+            <td>{{ receipt.source === 'BANK' ? receipt.payerName : `[${receipt.source}]` }} {{ receipt.memo }}</td>
             <td>{{ receipt.amount.toLocaleString() }}</td>
             <td>{{ receipt.appliedAmount.toLocaleString() }}</td>
             <td>{{ receipt.unappliedAmount.toLocaleString() }}</td>
@@ -247,14 +247,17 @@ onMounted(refresh)
                   청구에 적용
                 </button>
               </template>
-              <input
-                v-model="reversal[receipt.id]"
-                type="text"
-                maxlength="200"
-                placeholder="입금 취소 사유 (예: 부도)"
-                :aria-label="`${receipt.receiptNo} 입금 취소 사유`"
-              />
-              <button type="button" :disabled="busy || !(reversal[receipt.id] ?? '').trim()" @click="reverse(receipt)">입금 취소</button>
+              <template v-if="receipt.source === 'BANK'">
+                <input
+                  v-model="reversal[receipt.id]"
+                  type="text"
+                  maxlength="200"
+                  placeholder="입금 취소 사유 (예: 부도)"
+                  :aria-label="`${receipt.receiptNo} 입금 취소 사유`"
+                />
+                <button type="button" :disabled="busy || !(reversal[receipt.id] ?? '').trim()" @click="reverse(receipt)">입금 취소</button>
+              </template>
+              <template v-else>PG 결제로 들어온 입금은 청구 화면의 결제 취소로만 되돌려요.</template>
             </td>
           </tr>
           <tr v-if="receipt.status === 'REVERSED'">

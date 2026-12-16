@@ -11,6 +11,7 @@ import OrderFormView from '@/views/OrderFormView.vue'
 import OrdersView from '@/views/OrdersView.vue'
 import ReceiptsView from '@/views/ReceiptsView.vue'
 import StockView from '@/views/StockView.vue'
+import TossReturnView from '@/views/TossReturnView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -28,6 +29,8 @@ const router = createRouter({
     { path: '/invoices/:id', name: 'invoice', component: InvoiceDetailView, props: true },
     { path: '/receipts', name: 'receipts', component: ReceiptsView },
     { path: '/ledger', name: 'ledger', component: LedgerView },
+    { path: '/payments/toss/success', name: 'toss-success', component: TossReturnView, props: { outcome: 'success' } },
+    { path: '/payments/toss/fail', name: 'toss-fail', component: TossReturnView, props: { outcome: 'fail' } },
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
   ],
 })

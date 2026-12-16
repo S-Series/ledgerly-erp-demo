@@ -346,9 +346,65 @@ export interface Receipt {
   status: ReceiptStatus
   payerName: string | null
   memo: string | null
-  bankAccountNo: string
+  /** BANK for a deposit, or the name of the payment gateway (TOSS). */
+  source: string
+  bankAccountNo: string | null
+  paymentAttemptId: string | null
   reversalReason: string | null
   applications: Application[]
+}
+
+export type PaymentAttemptStatus =
+  | 'READY'
+  | 'CONFIRMING'
+  | 'DONE'
+  | 'PARTIAL_CANCELED'
+  | 'CANCELED'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'REVIEW'
+
+export const PAYMENT_ATTEMPT_STATUS_LABELS: Record<PaymentAttemptStatus, string> = {
+  READY: '결제 대기',
+  CONFIRMING: '승인 확인 중',
+  DONE: '결제 완료',
+  PARTIAL_CANCELED: '부분 취소',
+  CANCELED: '전액 취소',
+  FAILED: '실패',
+  EXPIRED: '만료',
+  REVIEW: '확인 필요',
+}
+
+export interface PaymentAttempt {
+  id: string
+  gateway: string
+  invoiceId: string
+  invoiceNo: string
+  customerId: string
+  orderId: string
+  orderName: string
+  amount: number
+  currency: string
+  status: PaymentAttemptStatus
+  canceledAmount: number
+  approvedAt: string | null
+  failureCode: string | null
+  failureMessage: string | null
+  receiptId: string | null
+  receiptNo: string | null
+  createdAt: string
+}
+
+export interface PaymentConfig {
+  gateway: string
+  enabled: boolean
+  clientKey: string | null
+}
+
+export interface PaymentStart {
+  attempt: PaymentAttempt
+  clientKey: string
+  customerKey: string
 }
 
 export interface JournalEntry {

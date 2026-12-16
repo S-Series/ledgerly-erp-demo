@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   api,
   APPLICATION_REASON_LABELS,
   INVOICE_STATUS_LABELS,
+  PAYMENT_ATTEMPT_STATUS_LABELS,
   type Invoice,
   type JournalEntry,
   type Page,
+  type PaymentAttempt,
+  type PaymentConfig,
+  type PaymentStart,
 } from '@/api/client'
+import { requestCardPayment } from '@/api/toss'
 import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{ id: string }>()
@@ -20,6 +25,12 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const reason = ref('')
+const gateway = ref<PaymentConfig | null>(null)
+const attempts = ref<PaymentAttempt[]>([])
+/** Per attempt id: the reason and amount of a cancel, and the idempotency key of the request being sent. */
+const cancelReason = reactive<Record<string, string>>({})
+const cancelAmount = reactive<Record<string, number | undefined>>({})
+const cancelKeys: Record<string, string> = {}
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -46,7 +57,68 @@ async function loadEntries(loaded: Invoice) {
 async function load() {
   const loaded = await api<Invoice>('GET', `/api/invoices/${props.id}`)
   invoice.value = loaded
+  attempts.value = await api<PaymentAttempt[]>('GET', `/api/invoices/${props.id}/payment-attempts`)
   await loadEntries(loaded)
+}
+
+/**
+ * Has the server create a payment attempt (it decides the amount and the order id), then opens
+ * the Toss payment window. Toss sends the browser on to /payments/toss/success or /fail.
+ */
+async function payWithToss() {
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const started = await api<PaymentStart>('POST', `/api/invoices/${props.id}/payment-attempts`)
+    await requestCardPayment({
+      clientKey: started.clientKey,
+      customerKey: started.customerKey,
+      orderId: started.attempt.orderId,
+      orderName: started.attempt.orderName,
+      amount: started.attempt.amount,
+      currency: started.attempt.currency,
+    })
+  } catch (e) {
+    // Closing the payment window ends up here too; the attempt stays unpaid and expires by itself.
+    error.value = message(e)
+  }
+  try {
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** Returns money through Toss: all that is left of the payment, or the amount entered. */
+async function cancelPayment(attempt: PaymentAttempt) {
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  cancelKeys[attempt.id] ??= crypto.randomUUID()
+  try {
+    await api<PaymentAttempt>(
+      'POST',
+      `/api/payment-attempts/${attempt.id}/cancel`,
+      { reason: cancelReason[attempt.id], amount: cancelAmount[attempt.id] || undefined },
+      { 'Idempotency-Key': cancelKeys[attempt.id]! },
+    )
+    delete cancelKeys[attempt.id]
+    delete cancelReason[attempt.id]
+    delete cancelAmount[attempt.id]
+    notice.value = '토스에서 결제를 취소했고, 입금을 역분개했어요.'
+  } catch (e) {
+    error.value = message(e)
+  }
+  try {
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function voidInvoice() {
@@ -71,6 +143,7 @@ async function voidInvoice() {
 
 onMounted(async () => {
   try {
+    gateway.value = await api<PaymentConfig>('GET', '/api/payments/config')
     await load()
   } catch (e) {
     error.value = message(e)
@@ -117,6 +190,59 @@ onMounted(async () => {
       <p>청구를 지우거나 고치지 않고, 남은 금액만큼 대변전표를 만들어요. 이미 받은 돈은 거래처의 미적용 입금으로 돌아가요.</p>
       <input v-model="reason" type="text" maxlength="200" placeholder="취소 사유" aria-label="청구 취소 사유" />
       <button type="button" :disabled="busy || !reason.trim()" @click="voidInvoice">청구 취소</button>
+    </section>
+
+    <section v-if="gateway?.enabled && (attempts.length || session.can('payments:match'))">
+      <h2>토스 결제</h2>
+      <p v-if="session.can('payments:match') && invoice.openAmount > 0">
+        <button type="button" :disabled="busy" @click="payWithToss">
+          토스로 결제 ({{ invoice.openAmount.toLocaleString() }} {{ invoice.currency }})
+        </button>
+        테스트 키로만 동작하고 실제 결제는 일어나지 않아요.
+      </p>
+      <table v-if="attempts.length">
+        <thead>
+          <tr><th>시각</th><th>주문번호</th><th>금액</th><th>취소</th><th>상태</th><th>입금</th></tr>
+        </thead>
+        <tbody>
+          <template v-for="attempt in attempts" :key="attempt.id">
+            <tr>
+              <td>{{ new Date(attempt.createdAt).toLocaleString('ko-KR') }}</td>
+              <td>{{ attempt.orderId }}</td>
+              <td>{{ attempt.amount.toLocaleString() }}</td>
+              <td>{{ attempt.canceledAmount.toLocaleString() }}</td>
+              <td>
+                {{ PAYMENT_ATTEMPT_STATUS_LABELS[attempt.status] }}
+                <template v-if="attempt.failureCode">({{ attempt.failureCode }})</template>
+              </td>
+              <td>{{ attempt.receiptNo }}</td>
+            </tr>
+            <tr v-if="session.can('payments:match') && (attempt.status === 'DONE' || attempt.status === 'PARTIAL_CANCELED')">
+              <td colspan="6">
+                <input
+                  v-model="cancelReason[attempt.id]"
+                  type="text"
+                  maxlength="200"
+                  placeholder="결제 취소 사유"
+                  :aria-label="`${attempt.orderId} 결제 취소 사유`"
+                />
+                <input
+                  v-model.number="cancelAmount[attempt.id]"
+                  type="number"
+                  min="1"
+                  :max="attempt.amount - attempt.canceledAmount"
+                  placeholder="비우면 전액"
+                  :aria-label="`${attempt.orderId} 취소 금액`"
+                  @input="delete cancelKeys[attempt.id]"
+                />
+                <button type="button" :disabled="busy || !(cancelReason[attempt.id] ?? '').trim()" @click="cancelPayment(attempt)">
+                  결제 취소
+                </button>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
     </section>
 
     <section>
