@@ -339,8 +339,9 @@ class TossPaymentsIntegrationTest extends BillingTestSupport {
 		assertThat(count(replies, 200)).as(String.valueOf(replies)).isEqualTo(RACERS);
 		assertThat(replies.stream().map(r -> r.text("receiptId")).distinct()).hasSize(1);
 		assertThat(replies).allSatisfy(r -> assertThat(r.text("status")).isEqualTo("DONE"));
-		// The gateway heard from all of them and took the money once.
-		assertThat(s.payment().confirmCalls.get()).isGreaterThan(1);
+		// The gateway took the money once. How many callers reach it is timing: on a nearby database the
+		// first caller can finish before the rest ask, and they are then answered from the stored result.
+		assertThat(s.payment().confirmCalls.get()).isGreaterThanOrEqualTo(1);
 		assertThat(s.payment().confirmExecutions.get()).isEqualTo(1);
 		assertThat(s.payment().idempotencyKeys).containsExactly("confirm-" + s.attemptId());
 		// One receipt, one entry, the invoice paid once.
